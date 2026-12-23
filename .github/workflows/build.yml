@@ -55,9 +55,83 @@ jobs:
       - run: cargo build --locked --release --features custom-protocol --bins
       - uses: actions/upload-artifact@v4
         with:
+          if-no-files-found: error
           name: rtmp-check-${{ matrix.os }}
           path: |
             target/release/rtmp-check
             target/release/rtmp-diag
             target/release/rtmp-check.exe
             target/release/rtmp-diag.exe
+
+  release:
+    name: Publish Release assets
+    needs: desktop
+    if: github.ref_type == 'branch' || startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: rtmp-check-*
+          path: downloads
+      - name: Package both platforms and calculate checksums
+        run: |
+          set -euo pipefail
+          mkdir assets
+          linux=downloads/rtmp-check-ubuntu-24.04
+          windows=downloads/rtmp-check-windows-latest
+          for app in rtmp-check rtmp-diag; do
+            test -s "$linux/$app"
+            test -s "$windows/$app.exe"
+            chmod 755 "$linux/$app"
+            chmod 644 "$windows/$app.exe"
+            touch -d '2000-01-01 UTC' "$windows/$app.exe"
+          done
+          tar --owner=0 --group=0 --mtime=@0 -C "$linux" -cf - rtmp-check rtmp-diag |
+            gzip -n > assets/rtmp-check-linux-x86_64.tar.gz
+          zip -Xj assets/rtmp-check-windows-x86_64.zip "$windows/rtmp-check.exe" "$windows/rtmp-diag.exe"
+          cd assets
+          sha256sum *.tar.gz *.zip > SHA256SUMS
+      - name: Upload, verify and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(jq -er .version tauri.conf.json)"
+          flags=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag="$GITHUB_REF_NAME"
+            [[ "$tag" == "v$version" || "$tag" == "v$version-"* ]] || {
+              echo "::error::Release tag must match app version $version"
+              exit 1
+            }
+            flags+=(--verify-tag)
+          else
+            tag="v${version}-preview.${GITHUB_RUN_NUMBER}"
+            flags+=(--target "$GITHUB_SHA")
+          fi
+          if [[ "$tag" == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          if ! gh release view "$tag" --json id >/dev/null 2>&1; then
+            gh release create "$tag" "${flags[@]}" --draft --title "RTMP Check $tag" \
+              --notes "Linux and Windows x86_64 portable desktop + CLI. FFmpeg, ffprobe and NextTrace are external dependencies. Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          fi
+          if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]; then
+            gh release upload "$tag" assets/* --clobber
+            gh release view "$tag" --json assets > uploaded.json
+            for file in assets/*; do
+              jq -e --arg name "$(basename "$file")" --argjson size "$(stat -c %s "$file")" \
+                'any(.assets[]; .name == $name and .size == $size and .state == "uploaded")' uploaded.json
+            done
+            gh release edit "$tag" --draft=false
+          fi
+          gh release download "$tag" --dir verified --pattern 'rtmp-check-*' --pattern SHA256SUMS
+          cmp assets/SHA256SUMS verified/SHA256SUMS
+          (cd verified && sha256sum -c SHA256SUMS)
+          gh release view "$tag" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"
