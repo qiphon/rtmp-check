@@ -52,6 +52,7 @@ with sync_playwright() as p:
     page.wait_for_selector("#run:enabled")
     assert "WORKER_EXIT" in page.inner_text("#advice")
     page.click("#logPanel summary")
+    page.wait_for_function("document.getElementById('logText').textContent === 'WORKER_EXIT'")
     assert page.inner_text("#logText")=="WORKER_EXIT"
     page.evaluate("window.failCheck=false")
     page.click("#run")
