@@ -32,6 +32,16 @@ python3 tests/loopback.py
 
 桌面默认只执行 A 地址预检、B DNS 与 TCP、C 协议握手。填入本地文件绝对路径后额外运行 E。选择独立测试流会切换整条诊断链路至该签名地址。原流模式需确认，最多推送 3 秒。导出按钮写入系统下载目录。
 
+## 用 OBS 的配置验证推流
+
+「链路通过 · 未执行推流」（`PUSH_NOT_EXECUTED`）表示地址预检、TCP 和握手已通过，但没有发送发布请求。单击「检查链路」或在默认模式下按 Enter 只检查链路，即使填写了推流码也不会发布。此时 JSON 保留 `INCONCLUSIVE`，不能据此判断推流码是否有效。
+
+1. 将 OBS 的「服务器」和「推流码」分别填入两栏。确认系统能运行 FFmpeg 4+，需要支持 libx264、AAC 和 lavfi。
+2. 若 OBS 正在直播，请使用独立的已签名测试流。验证同一推流码前先停止 OBS，以免发生流名冲突或抢占直播。
+3. 点击「验证推流 · 3 秒」并确认。工具会重新检查链路，再推送测试画面和声音。请看 D 阶段结果。取消确认不会发布，快捷按钮也不会改变默认模式。
+
+分栏输入参考 [OBS 的 RTMP 输出](https://github.com/obsproject/obs-studio/blob/8057a2e642bd3700d3ace9dce987e12d3c99b0b8/plugins/obs-outputs/rtmp-stream.c#L1179-L1223) 和 [推流码解析](https://github.com/obsproject/obs-studio/blob/8057a2e642bd3700d3ace9dce987e12d3c99b0b8/plugins/obs-outputs/librtmp/parseurl.c#L252-L278)。服务器路径及其参数用于连接的 `app`、`tcUrl`，推流码及其参数用于发布的 `playpath`。推流码中的百分号编码解码一次，原有加号保留。完整 URL 单栏输入仍原样交给 FFmpeg。工具不会读取 OBS 配置，测试结果只代表本次 FFmpeg 推流。
+
 ## 推流地址与推流码
 
 两个输入框均明文显示。只填域名（如 push.example.org）默认使用 RTMP 1935，RTMPS 请带 rtmps://（默认 443）。仅检查链路可以省略推流码，不会发布。若需要推流，可填写完整地址并留空推流码，或拆分填写。

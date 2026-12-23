@@ -11,9 +11,9 @@
 <main>
 <form>
 <div class="row"><label for="url">推流地址</label><select id="mode" aria-label="检测范围"><option value="safe">仅检查链路</option><option value="test">独立测试流</option><option value="original">原流推送 · 3 秒</option></select></div>
-<div class="row"><input autofocus id="url" type="text" required autocomplete="off" placeholder="域名、rtmp://host/live 或完整推流地址" spellcheck="false"><button id="run">开始诊断 →</button></div>
-<div class="row" id="keyRow"><label for="streamKey">推流码</label><input id="streamKey" type="text" autocomplete="off" spellcheck="false" placeholder="可选 · 流名或流名?sign=…，完整地址可留空"></div>
-<p id="keyHint">只填域名可检查链路，默认使用 RTMP。域名加单段推流码时默认使用 /live。</p>
+<div class="row"><input autofocus id="url" type="text" required autocomplete="off" placeholder="域名、rtmp://host/live 或完整推流地址" spellcheck="false"><button id="run">检查链路 →</button></div>
+<div class="row" id="keyRow"><label for="streamKey">推流码</label><input id="streamKey" type="text" autocomplete="off" spellcheck="false" placeholder="可选 · 流名或流名?sign=…，完整地址可留空"><button id="publish" type="submit">验证推流 · 3 秒</button></div>
+<p id="keyHint">检查链路不发送音视频。按 OBS 分别填写服务器地址和推流码，点击「验证推流」并确认后才会实际发布。</p>
 <input id="test" type="text" autocomplete="off" spellcheck="false" placeholder="完整的独立测试地址（含签名），所有阶段将检查该地址" hidden>
 <details id="network"><summary>网络检测 · 路由追踪、MTR 与 DNS</summary>
 <div class="settings">
@@ -30,7 +30,7 @@
 </form>
 <section>
 <div class="row"><h2>诊断报告</h2><button type="button" id="save" disabled>导出 JSON ↓</button></div>
-<article><b id="status">等待诊断</b><p id="advice">默认检查地址、网络和协议握手，不发送音视频。完整推流验证需要选择测试流。</p></article>
+<article><b id="status">等待诊断</b><p id="advice">检查链路仅验证地址、网络和握手。验证推流需要 FFmpeg 和有效推流码。</p></article>
 <div id="path" hidden>
 <div class="row"><h3>路由追踪</h3><small id="engine"></small></div>
 <p id="pathSummary"></p>

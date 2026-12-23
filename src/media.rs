@@ -179,6 +179,10 @@ pub(crate) async fn push(
         "veryfast",
         "-tune",
         "zerolatency",
+        "-pix_fmt",
+        "yuv420p",
+        "-g",
+        "50",
         "-c:a",
         "aac",
         "-b:a",
@@ -191,7 +195,23 @@ pub(crate) async fn push(
     if t.secure {
         args.extend(["-tls_verify", "1", "-verifyhost", &t.host])
     }
-    args.push(&t.raw);
+    if let Some(split) = &t.publish {
+        args.extend([
+            "-rtmp_flashver",
+            "FMLE/3.0 (compatible; FMSc/1.0)",
+            "-rtmp_app",
+            split.app.as_str(),
+            "-rtmp_tcurl",
+            split.tc_url.as_str(),
+            "-rtmp_swfurl",
+            split.tc_url.as_str(),
+            "-rtmp_playpath",
+            split.playpath.as_str(),
+            split.tc_url.as_str(),
+        ]);
+    } else {
+        args.push(&t.raw);
+    }
     r.v["side_effects_notice"]=json!(format!("测试流 {} 可能触发录制、转码、计费与业务告警，结束后按服务端策略回收。FFmpeg 仅为参考客户端。",t.display_stream()));
     let (exit, log) = timeout(
         sec(o.push_timeout),
@@ -208,7 +228,12 @@ pub(crate) async fn push(
         .take(64)
         .collect();
     let code = rules.classify(&log);
-    r.ev(json!({"stage":"D","type":"ffmpeg","returncode":exit,"seconds":duration,"progress":stats,"matched_rule":code}));
+    let layout = if t.publish.is_some() {
+        "server_and_key"
+    } else {
+        "url"
+    };
+    r.ev(json!({"stage":"D","type":"ffmpeg","returncode":exit,"seconds":duration,"progress":stats,"matched_rule":(exit != 0).then_some(code),"address_format":layout}));
     if exit != 0 {
         return Err(code);
     }

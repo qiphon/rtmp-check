@@ -18,7 +18,8 @@ with sync_playwright() as p:
       window.calls.push({name,args})
       if(name==='export_report')return
       if(window.failCheck)throw 'WORKER_EXIT' 
-      return {checks:[],overall:"INCONCLUSIVE",confidence:"low",warning_codes:[],
+      return {checks:[{},{},{status:"PASS"},{status:"SKIP"}],overall:"INCONCLUSIVE",
+      confidence:"low",warning_codes:["PUSH_NOT_EXECUTED"],
       suggestion:"mock",side_effects_notice:"mock",
       evidence:args.network.trace?[{type:"route",engine:"NextTrace",protocol:"tcp",target:"127.0.0.1:1935",
       detail:"loopback",hops:[{ttl:1,addresses:["127.0.0.1"],nodes:{"127.0.0.1":{ptr:"<test>"}},
@@ -31,6 +32,7 @@ with sync_playwright() as p:
     page.fill("#url","localhost")
     page.click("#run")
     page.wait_for_selector("#save:enabled")
+    assert "链路通过 · 未执行推流" in page.inner_text("#status")
     assert not page.evaluate("calls[0].args.confirmed")
     assert page.evaluate("calls[0].args.url==='localhost' && calls[0].args.stream_key===null")
     page.select_option("#mode","original")
@@ -68,7 +70,21 @@ with sync_playwright() as p:
     page.evaluate("window.failCheck=false")
     page.click("#run")
     page.wait_for_selector("#save:enabled")
+    before = page.evaluate("calls.length")
+    page.click("#publish")
+    assert page.is_visible("dialog") and "OBS" in page.inner_text("#risk")
+    page.click("#cancel")
+    assert page.evaluate("calls.length") == before
+    page.click("#publish")
+    page.click("#confirm")
+    page.wait_for_selector("#save:enabled")
+    assert page.evaluate("calls.at(-1).args.confirmed && calls.at(-1).args.original")
+    assert page.evaluate("calls.at(-1).args.stream_key==='room?sign=a%2Bb'")
+    assert page.input_value("#mode") == "safe"
+    page.click("#run")
+    assert page.evaluate("!calls.at(-1).args.confirmed && !calls.at(-1).args.original")
     page.select_option("#mode","test")
+    assert not page.is_visible("#publish")
     assert page.is_visible("#test")
     for w in [720,1060]:
         page.set_viewport_size({"width":w,"height":700})

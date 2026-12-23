@@ -18,7 +18,13 @@ function render(checks = []) {
 }
 render()
 $('mode').onchange=()=>{
-  $('test').required=$('mode').value==='test'
+  const mode=$('mode').value
+  $('run').textContent={safe:'检查链路 →',original:'验证推流 · 3 秒',test:'验证测试流 · 8 秒'}[mode]
+  $('publish').hidden=mode!=='safe'
+  $('keyHint').textContent=mode==='original'
+    ? '将向原流发布测试音视频。请先停止使用相同推流码的 OBS 或其他推流软件。'
+    : '检查链路不发送音视频。按 OBS 分别填写服务器地址和推流码，点击「验证推流」并确认后才会实际发布。'
+  $('test').required=mode==='test'
   $('test').hidden=!$('test').required
   $('keyRow').hidden=$('keyHint').hidden=$('test').required
 }
@@ -37,7 +43,7 @@ function confirmPush(){
 }
 document.querySelector('form').onsubmit=async e=>{
   e.preventDefault()
-  const mode=$('mode').value
+  const mode=e.submitter===$('publish')?'original':$('mode').value
   const args={url:$('url').value.trim(),input:$('input').value.trim()||null,test:mode==='test'?$('test').value.trim():null,original:mode==='original',confirmed:false}
   args.stream_key=$('streamKey').value.trim()||null
   args.network={trace:$('trace').value,mtr:$('mtr').checked,rdns:$('rdns').checked,
@@ -45,13 +51,13 @@ document.querySelector('form').onsubmit=async e=>{
     resolver:$('resolver').value.trim()||null,trace_index:Number($('index').value)}
   const parts=args.url.split('?')[0].replace(/^rtmps?:\/\//i,'').split('/').slice(1)
   if(args.original&&!args.stream_key&&(parts.filter(Boolean).length<2||!parts.at(-1))){
-    $('streamKey').setCustomValidity('原流推送需要推流码或完整地址。只测域名请选择「仅检查链路」。')
+    $('streamKey').setCustomValidity('请填写 OBS 推流码或完整推流地址。只测域名请使用「检查链路」。')
     $('streamKey').reportValidity()
     $('streamKey').setCustomValidity('')
     return
   }
   if(mode!=='safe'){
-    $('risk').textContent=(args.original?'将向原流推送 3 秒。':'将向测试流推送 8 秒。')+'可能触发录制、转码、计费与告警。流由服务端按既定策略回收。'
+    $('risk').textContent=(args.original?'将向原流推送 3 秒测试画面和声音。请先停止同一推流码的 OBS 推流，以免抢占直播。':'将向测试流推送 8 秒。')+'可能触发录制、转码、计费与告警。流由服务端按既定策略回收。'
     if(!await confirmPush())return
     args.confirmed=true
   }
@@ -71,8 +77,14 @@ document.querySelector('form').onsubmit=async e=>{
     render(report.checks)
     renderPath(report.evidence?.find(e=>e.type==="route"))
     $('status').parentElement.className=report.overall
-    $('status').textContent=[names[report.overall],report.failure_code,'置信度 '+report.confidence].filter(Boolean).join('　')
-    $('advice').textContent=report.suggestion
+    const linkOnly=report.overall==='INCONCLUSIVE'&&!report.failure_code&&
+      report.checks[2]?.status==='PASS'&&report.checks[3]?.status==='SKIP'&&
+      report.warning_codes.includes('PUSH_NOT_EXECUTED')
+    $('status').textContent=linkOnly?'链路通过 · 未执行推流'
+      :[names[report.overall],report.failure_code,'置信度 '+report.confidence].filter(Boolean).join('　')
+    $('advice').textContent=linkOnly
+      ? '服务器尚未收到发布请求。填写 OBS 的服务器地址和推流码，点击「验证推流」并确认。若 OBS 正在直播，请改用独立测试流。'
+      :report.suggestion
     $('notice').textContent=[report.warning_codes.join(' · '),report.side_effects_notice].filter(Boolean).join('　')
     document.querySelector('#proof pre').textContent=JSON.stringify(report,null,2)
     $('proof').hidden=false

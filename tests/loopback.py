@@ -1,6 +1,7 @@
 """Exercise the production CLI with a local FFmpeg RTMP listener only."""
 import json
 import socket
+import select
 import subprocess
 import tempfile
 from pathlib import Path
@@ -15,6 +16,35 @@ def read_exact(conn, n):
     return out
 
 
+def relay_publish(listener, receiver_address):
+    """Forward one publish and record only the first RTMP commands on loopback."""
+    capture = bytearray()
+    with listener.accept()[0] as client, socket.create_connection(receiver_address, 5) as server:
+        peers = {client: server, server: client}
+        while True:
+            ready, _, _ = select.select(list(peers), [], [], 8)
+            assert ready, "Publish stalled"
+            for source in ready:
+                data = source.recv(16384)
+                if not data:
+                    return bytes(capture)
+                if source is client and len(capture) < 8192:
+                    capture.extend(data)
+                peers[source].sendall(data)
+
+
+def verify_publish(data, endpoint):
+    # AMF0 strings in the initial connect and publish messages.
+    def string(value):
+        value = value.encode()
+        return b"\x02" + len(value).to_bytes(2, "big") + value
+    commands = data[3073:]  # C0, C1, C2
+    assert b"app" + string("live?token=ABC") in commands
+    assert b"tcUrl" + string(endpoint) in commands
+    publish = commands.split(string("publish"), 1)[1]
+    assert string("nested/room?sign=A+B+C") + string("live") in publish[:100]
+
+
 with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
     clip = Path(tmp) / "clip.mp4"
     subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
@@ -24,15 +54,19 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
     listener.bind(("127.0.0.1", 0))
     listener.listen()
     listener.settimeout(5)
-    url = f"rtmp://127.0.0.1:{listener.getsockname()[1]}/live/test"
-    with subprocess.Popen(["target/debug/rtmp-check", "check", url.rsplit("/",1)[0], "--stream-key", "test", "--yes",
+    endpoint = f"rtmp://127.0.0.1:{listener.getsockname()[1]}/live?token=ABC"
+    with socket.socket() as port:
+        port.bind(("127.0.0.1", 0))
+        receiver_address = port.getsockname()
+    url = f"rtmp://127.0.0.1:{receiver_address[1]}/live/room"
+    with subprocess.Popen(["target/debug/rtmp-check", "check", endpoint, "--stream-key", "nested/room?sign=A%2BB+C", "--yes",
                            "--allow-push-original", "--input", str(clip),
                            "--json", "-"], stdout=subprocess.PIPE) as cli:
         listener.accept()[0].close()
         with listener.accept()[0] as conn:
             conn.settimeout(5)
             c = read_exact(conn, 1537)
-            listener.close()
+
             with subprocess.Popen(["ffmpeg", "-v", "error", "-listen", "1",
                                    "-i", url, "-c", "copy", "-y", str(Path(tmp)/"out.flv")]) as receiver:
                 try:
@@ -40,9 +74,12 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
                     time.sleep(0.5)
                     conn.sendall(bytes([3]) + bytes(1536) + c[1:])
                     read_exact(conn, 1536)
+                    capture = relay_publish(listener, receiver_address)
                     report = json.loads(cli.communicate(timeout=25)[0])
                     assert report["stream_name"] == "***"
-                    assert "/live/test" not in str(report)
+                    assert all(s not in str(report) for s in ["nested/room", "token=ABC", "sign=A"])
+                    assert report["checks"][3]["status"] == "PASS", report
+                    verify_publish(capture, endpoint)
                     assert report["overall"] == "PASS_WITH_WARNINGS", report
                     assert "MEDIA_NO_AUDIO" in report["warning_codes"]
                     assert cli.returncode == 0

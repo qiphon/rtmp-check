@@ -320,7 +320,7 @@
     "order": 20,
     "stage": "D",
     "severity": "fatal",
-    "advice": "安装FFmpeg4或更高版本",
+    "advice": "请安装 FFmpeg 4+ 并加入系统 PATH，重启工具后再验证推流。",
     "confirmed": false,
     "roles": [
       "client",
@@ -432,7 +432,7 @@
     "order": 27,
     "stage": "D",
     "severity": "warning",
-    "advice": "使用独立测试流验证发布权限",
+    "advice": "确认原流推送或使用独立测试流验证发布权限",
     "confirmed": false,
     "roles": [
       "client",

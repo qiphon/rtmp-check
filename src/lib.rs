@@ -123,11 +123,18 @@ struct Target {
     stream: String,
     raw: String,
     masked: String,
-    key_supplied: bool,
+    publish: Option<SplitPublish>,
+}
+// OBS passes the server URL to RTMP_SetupURL and the key to RTMP_AddStream.
+// Keep these separate even when both contain query parameters.
+struct SplitPublish {
+    tc_url: String,
+    app: String,
+    playpath: String,
 }
 impl Target {
     fn display_stream(&self) -> &str {
-        if self.key_supplied {
+        if self.publish.is_some() {
             "***"
         } else {
             &self.stream
@@ -176,7 +183,7 @@ fn parse_endpoint(s: &str) -> Result<Target, Code> {
         stream,
         raw: s.into(),
         masked: masked.to_string(),
-        key_supplied: false,
+        publish: None,
     })
 }
 // Keep signed paths and query bytes unchanged. Only local clients accept a bare host.
@@ -205,18 +212,17 @@ fn local_target(address: &str, key: Option<&str>) -> Result<Target, Code> {
     {
         return Err("URL_INVALID");
     }
-    let mut joined = prefix.trim_end_matches('/').to_string();
-    if Url::parse(&raw)
-        .map_err(|_| "URL_INVALID")?
-        .path()
-        .trim_matches('/')
-        .is_empty()
-        && !tail.contains('/')
-    {
-        joined.push_str("/live");
-    }
-    joined.push('/');
-    joined.push_str(tail);
+    let server = prefix.trim_end_matches('/');
+    let (scheme, rest) = server.split_once("://").ok_or("URL_INVALID")?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let origin = format!("{scheme}://{authority}");
+    let (app, stream) = if path.is_empty() {
+        tail.split_once('/').unwrap_or(("live", tail))
+    } else {
+        (path, tail)
+    };
+    // Use a combined URL only for the existing path and expiry prechecks.
+    let mut joined = format!("{origin}/{app}/{stream}");
     for value in [query, params].into_iter().filter(|v| !v.is_empty()) {
         joined.push(if joined.contains('?') { '&' } else { '?' });
         joined.push_str(value)
@@ -228,7 +234,29 @@ fn local_target(address: &str, key: Option<&str>) -> Result<Target, Code> {
         masked.set_query(Some("***"))
     }
     t.masked = masked.to_string();
-    t.key_supplied = true;
+    let app = if query.is_empty() {
+        app.to_owned()
+    } else {
+        format!("{app}?{query}")
+    };
+    let key = if params.is_empty() {
+        stream.to_owned()
+    } else {
+        format!("{stream}?{params}")
+    };
+    // Like OBS's RTMP_ParsePlaypath, decode once, leaving literal '+' intact.
+    let playpath = percent_encoding::percent_decode_str(&key)
+        .decode_utf8()
+        .map_err(|_| "URL_INVALID")?
+        .into_owned();
+    if playpath.chars().any(char::is_control) {
+        return Err("URL_INVALID");
+    }
+    t.publish = Some(SplitPublish {
+        tc_url: format!("{origin}/{app}"),
+        app,
+        playpath,
+    });
     Ok(t)
 }
 fn target(o: &Options) -> Result<Target, Code> {
@@ -246,16 +274,20 @@ fn target(o: &Options) -> Result<Target, Code> {
             if original.stream.is_empty() {
                 return Err("URL_INVALID");
             }
-            let (path, q) = original.raw.split_once('?').unwrap_or((&original.raw, ""));
-            let base = path.rsplit_once('/').ok_or("URL_INVALID")?.0;
-            parse(&format!(
-                "{base}/{name}{}",
-                if q.is_empty() {
-                    String::new()
-                } else {
-                    format!("?{q}")
-                }
-            ))?
+            let key = o
+                .stream_key
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let source = key.unwrap_or(&original.raw);
+            let (path, q) = source.split_at(source.find('?').unwrap_or(source.len()));
+            let start = path.rfind('/').map_or(0, |i| i + 1);
+            let replacement = format!("{}{name}{q}", &path[..start]);
+            if key.is_some() {
+                local_target(&o.push_url, Some(&replacement))?
+            } else {
+                parse(&replacement)?
+            }
         }
         (None, None) => return Ok(original),
         _ => return Err("URL_INVALID"),
@@ -415,7 +447,7 @@ impl Report {
             v["suggestion"] = reg[&code]["advice"].clone()
         } else {
             v["suggestion"] = json!(if !passed {
-                "未验证发布权限。请使用独立签名测试流完成推流检查。"
+                "链路检查通过，尚未发送音视频。验证发布权限需要确认原流推送或使用独立测试流。"
             } else if warned {
                 "请查看告警及检查明细。"
             } else {
@@ -526,11 +558,17 @@ async fn chain(r: &mut Report, o: &Options, rules: &media::Rules) -> Result<(), 
         r.check(
             "D",
             "SKIP",
-            None,
-            if t.stream.is_empty() {
-                "未提供推流码或完整流地址，仅检查链路"
+            Some("PUSH_NOT_EXECUTED"),
+            if o.dry_run {
+                "预检模式，未发起推流"
+            } else if o.no_push {
+                "已关闭推流，未发起发布请求"
+            } else if t.stream.is_empty() {
+                "缺少推流码或完整流地址，仅检查链路"
+            } else if !o.wants_push() {
+                "仅检查链路，未向服务器请求发布"
             } else {
-                "未授权或已关闭推流"
+                "尚未确认真实推流，未向服务器请求发布"
             },
         )
     }

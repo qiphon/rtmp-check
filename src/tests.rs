@@ -262,3 +262,48 @@ async fn endpoint_only_can_handshake_but_never_publish() {
     assert_eq!(target(&opts("push.example.org")).unwrap().port, 1935);
     assert_eq!(target(&opts("rtmps://push.example.org")).unwrap().port, 443);
 }
+
+#[test]
+fn obs_separates_connection_and_publish_parameters() {
+    let server = "rtmps://[::1]:443/team/live?token=abc%2B";
+    let mut o = opts(server);
+    o.stream_key = Some("group/room?sign=A%2BB+C%252B".into());
+    let t = target(&o).unwrap();
+    let split = t.publish.as_ref().unwrap();
+    assert_eq!(split.tc_url, server);
+    assert_eq!(split.app, "team/live?token=abc%2B");
+    assert_eq!(split.playpath, "group/room?sign=A+B+C%2B");
+    assert!(!t.masked.contains("room"));
+    assert!(!t.masked.contains("token"));
+    o.test_stream = Some("check".into());
+    let t = target(&o).unwrap();
+    assert_eq!(t.display_stream(), "***");
+    let split = t.publish.unwrap();
+    assert_eq!(split.tc_url, server);
+    assert_eq!(split.playpath, "group/check?sign=A+B+C%2B");
+    let simple = local_target("host", Some("app/room")).unwrap();
+    assert_eq!(simple.publish.unwrap().app, "app");
+    assert!(local_target("host", Some("room%00")).is_err());
+    let full = local_target("rtmp://host/live/room?sign=A%2BB+C", None).unwrap();
+    assert!(full.publish.is_none());
+    assert_eq!(full.raw, "rtmp://host/live/room?sign=A%2BB+C");
+}
+
+#[tokio::test]
+async fn chain_only_never_reports_a_publish_rejection() {
+    for reason in ["仅检查链路", "尚未确认", "已关闭", "预检模式"] {
+        let (mut o, h) = mock(3, 3072).await;
+        o.allow_push_original = reason != "仅检查链路";
+        o.yes = reason != "尚未确认";
+        o.no_push = reason == "已关闭";
+        o.dry_run = reason == "预检模式";
+        let r = diagnose(o, &builtin()).await;
+        h.await.unwrap();
+        assert_eq!(r["overall"], "INCONCLUSIVE");
+        assert!(r["failure_code"].is_null());
+        assert_eq!(r["checks"][3]["status"], "SKIP");
+        assert_eq!(r["checks"][3]["code"], "PUSH_NOT_EXECUTED");
+        assert!(r["checks"][3]["detail"].as_str().unwrap().contains(reason));
+        assert!(!r.to_string().contains("private"));
+    }
+}
