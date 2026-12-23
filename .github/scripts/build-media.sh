@@ -15,7 +15,8 @@ fopts=()
 suffix=
 case "$target" in
   linux)
-    fopts+=(--enable-openssl)
+    # FFmpeg 8.1's OpenSSL BIO references ff_udp_* from udp.o even for TLS.
+    fopts+=(--enable-openssl --enable-protocol=udp)
     ;;
   windows)
     suffix=.exe
@@ -65,6 +66,9 @@ cd "$work/FFmpeg"
   --enable-demuxer=flv,live_flv,mov,matroska,avi,mpegts,mpegps,h264,hevc,aac,mp3,wav,ogg,flac,asf,mxf \
   --enable-parser=h264,hevc,aac,mpegaudio,opus,vp8,vp9,av1,mpeg4video,mpegvideo \
   --enable-muxer=flv,mp4,null "${fopts[@]}"
+if [[ "$target" == linux ]]; then
+  grep -Fx '#define CONFIG_UDP_PROTOCOL 1' config_components.h
+fi
 for feature in RTMP_PROTOCOL RTMPS_PROTOCOL LAVFI_INDEV TESTSRC2_FILTER SINE_FILTER LIBX264_ENCODER AAC_ENCODER FLV_MUXER; do
   grep -Fx "#define CONFIG_$feature 1" config_components.h
 done

@@ -381,6 +381,35 @@ fn stage(dir: &Path, data: &[u8], file: &FileInfo) -> Result<NamedTempFile> {
     Ok(temp)
 }
 
+const UPDATE_BUSY: &str = "另一实例正在安装更新。";
+
+struct UpdateLock(fs::File);
+
+impl UpdateLock {
+    fn acquire(path: &Path) -> Result<Self> {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .read(true)
+            .open(path)
+            .map_err(|_| WRITE)?;
+        file.try_lock().map_err(|err| match err {
+            fs::TryLockError::WouldBlock => UPDATE_BUSY,
+            fs::TryLockError::Error(_) => WRITE,
+        })?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for UpdateLock {
+    fn drop(&mut self) {
+        // On Linux, a concurrent fork can keep the same open file description
+        // alive until exec. Closing our descriptor alone can leave it locked.
+        let _ = self.0.unlock();
+    }
+}
+
 // Keep the previous executable in a reserved directory on the same volume.
 // Windows permits renaming a running executable but not overwriting its image.
 async fn replace(exe: &Path, temp: NamedTempFile, build: &str) -> Result<()> {
@@ -390,14 +419,7 @@ async fn replace(exe: &Path, temp: NamedTempFile, build: &str) -> Result<()> {
         exe.file_name().and_then(|n| n.to_str()).ok_or(WRITE)?
     ));
     fs::create_dir_all(&reserved).map_err(|_| WRITE)?;
-    let guard = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .read(true)
-        .open(reserved.join("update.lock"))
-        .map_err(|_| WRITE)?;
-    guard.try_lock().map_err(|_| "另一实例正在安装更新。")?;
+    let _guard = UpdateLock::acquire(&reserved.join("update.lock"))?;
     let previous = reserved.join("previous");
     #[cfg(windows)]
     fs::rename(exe, &previous).map_err(|_| WRITE)?;
@@ -733,6 +755,39 @@ mod tests {
             .set_permissions(fs::Permissions::from_mode(0o755))
             .unwrap();
         temp
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn update_lock_released_with_inherited_descriptor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("update.lock");
+        let guard = UpdateLock::acquire(&path).unwrap();
+        // dup shares the lock just like fork, without relying on fork timing.
+        let inherited = guard.0.try_clone().unwrap();
+        assert!(matches!(UpdateLock::acquire(&path), Err(UPDATE_BUSY)));
+        drop(guard);
+        let _next = UpdateLock::acquire(&path).unwrap();
+        drop(inherited);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_update_leaves_executable_and_backup_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("demo");
+        let reserved = dir.path().join(".demo.rollback");
+        fs::create_dir(&reserved).unwrap();
+        fs::write(&exe, "old").unwrap();
+        fs::write(reserved.join("previous"), "backup").unwrap();
+        let _guard = UpdateLock::acquire(&reserved.join("update.lock")).unwrap();
+        let temp = staged_script(dir.path(), "echo READY 12");
+        assert_eq!(replace(&exe, temp, "12").await, Err(UPDATE_BUSY));
+        assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
+        assert_eq!(
+            fs::read_to_string(reserved.join("previous")).unwrap(),
+            "backup"
+        );
     }
 
     #[cfg(unix)]
