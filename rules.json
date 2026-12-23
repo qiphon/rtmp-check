@@ -1,0 +1,6 @@
+{"schema_version":1,"rules_version":"2026-12-23","rules":[
+{"code":"AUTH_FAILED","stage":"D","severity":"fatal","match":["authentication failed","invalid signature","publish unauthorized"],"regex":["(?i)(\\b(401|403)\\b.{0,120}(auth|signature|denied|forbidden|publish)|(auth|signature|denied|forbidden|publish).{0,120}\\b(401|403)\\b)"]},
+{"code":"STREAM_NAME_CONFLICT","stage":"D","severity":"fatal","match":["stream already","already publishing","already in use"],"regex":[]},
+{"code":"RTMP_CONNECT_FAILED","stage":"D","severity":"fatal","match":["connect rejected","createstream failed","netconnection.connect.rejected","connection refused"],"regex":[]},
+{"code":"SERVER_REJECTED","stage":"D","severity":"fatal","match":["publish rejected","netstream.publish.denied","publish failed"],"regex":[]}
+]}

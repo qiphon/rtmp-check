@@ -1,0 +1,7 @@
+{
+ "productName":"RTMP Check","version":"1.1.0","identifier":"com.qiphon.rtmpcheck",
+ "build":{"frontendDist":"ui","features":["desktop"]},
+ "app":{"withGlobalTauri":true,"windows":[{"title":"RTMP Check","width":1060,"height":790,"minWidth":720,"minHeight":640}],
+ "security":{"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self'; script-src 'self'"}},
+ "bundle":{"active":true,"icon":["icons/icon.png","icons/icon.ico"]}
+}

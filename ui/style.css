@@ -1,0 +1,36 @@
+*{box-sizing:border-box}
+body{margin:0;background:#f3f6f7;color:#152f37;font:14px/1.55 system-ui,sans-serif}
+header,.row,#stages>div{display:flex;align-items:center;gap:14px}
+header{padding:16px 5%;background:white;border-bottom:1px solid #dfe6e7}
+header b{font-size:19px;letter-spacing:-.5px}
+small,select,#save{margin-left:auto}
+small,header span,p,summary,footer{color:#597078}
+main{max-width:1010px;padding:24px 5%;margin:auto}
+form,section,dialog{background:white;border:1px solid #dfe6e7;border-radius:16px;padding:18px 24px;box-shadow:0 3px 9px #14374104;margin-bottom:16px}
+button,input,select{border-radius:8px;font:inherit;padding:10px 14px;border:1px solid #cfdcde;background:white;color:inherit}
+button,select,summary{cursor:pointer}
+input{width:100%;min-width:0;background:#f8fafb;font-family:monospace}
+input:focus{outline:2px solid #149778}
+button,label,h2{font-weight:650;white-space:nowrap}
+button:disabled{opacity:.48;cursor:default}
+#run,#confirm{background:#087761;color:white;border-color:transparent;padding-inline:24px}
+button:hover:enabled{filter:brightness(.92)}
+select,#save,#cancel{padding:5px 10px;font-size:13px}
+form .row+.row,details,input#test,details input{margin-top:12px}
+summary,footer{font-size:13px}
+h2{font-size:17px;margin:0}
+article{border-radius:10px;background:#eff5f7;padding:13px 16px;margin:14px 0 6px}
+p{margin:3px 0 0;overflow-wrap:anywhere}
+#stages>div{padding:11px 0;border-bottom:1px solid #edf1f1}
+#stages b{width:88px;flex:none}
+#stages span{color:#628086;overflow-wrap:anywhere}
+i,em{font:600 12px monospace;background:#eff3f5;color:#62737b;border-radius:6px;padding:4px 7px}
+em{margin-left:auto;white-space:nowrap}
+.PASS,.PASS_WITH_WARNINGS{background:#e4f8ef;color:#076a51}
+.FAIL{background:#fff0ed;color:#af371d}
+.WARN,.INCONCLUSIVE,.PASS_WITH_WARNINGS{background:#fff6df;color:#996207}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#132d33;color:#ceefe7;padding:16px;border-radius:10px}
+footer:not(:empty){margin-top:14px}
+dialog{max-width:420px;margin:auto}
+dialog::backdrop{background:#09293666}
+dialog .row{justify-content:flex-end;margin-top:20px}

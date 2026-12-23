@@ -1,0 +1,171 @@
+use super::*;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+fn opts(url: &str) -> Options {
+    Options {
+        push_url: url.into(),
+        ..Default::default()
+    }
+}
+#[test]
+fn url_and_signature() {
+    for s in [
+        "http://h/a/b",
+        "rtmp:///a/b",
+        "rtmp://h/live",
+        "rtmp://user:pw@h/a/b",
+        "rtmp://h/a/b#k",
+    ] {
+        assert!(parse(s).is_err(), "{s}")
+    }
+    let mut o = opts("rtmps://[::1]/app/key?sign=foo%2Bbar");
+    assert!(!o.wants_push());
+    let t = target(&o).unwrap();
+    assert_eq!(t.port, 443);
+    assert_eq!(t.host, "::1");
+    assert_eq!(t.raw, o.push_url);
+    assert!(!t.masked.contains("foo"));
+    o.test_stream = Some("key".into());
+    assert!(target(&o).is_err());
+    o.test_stream = Some("test".into());
+    assert_eq!(
+        target(&o).unwrap().raw,
+        "rtmps://[::1]/app/test?sign=foo%2Bbar"
+    );
+    o.no_push = true;
+    assert!(!o.wants_push())
+}
+#[tokio::test]
+async fn expiry_and_redaction() {
+    for (q, code) in [
+        ("txSecret=hidden", "AUTH_PARAM_MISSING"),
+        ("txTime=00000001&txSecret=hidden", "AUTH_EXPIRED"),
+        ("expires=2000-01-01T00:00:00Z", "AUTH_EXPIRED"),
+    ] {
+        let r = diagnose(opts(&format!("rtmp://host/app/s?{q}")), &builtin()).await;
+        assert_eq!(r["failure_code"], code);
+        assert!(!r.to_string().contains("hidden"));
+        assert_eq!(r["checks"][1]["status"], "SKIP")
+    }
+}
+#[test]
+fn network_comparisons() {
+    for (p, filtered, want) in [
+        (json!({}), false, "CLOSED_UNVERIFIED"),
+        (
+            json!({"server_agent":{"listener":"bound","loopback":"OPEN","lan":"OPEN"}}),
+            false,
+            "CLOSED_UNVERIFIED",
+        ),
+        (
+            json!({"server_agent":{"listener":"loopback","loopback":"OPEN","lan":"CLOSED"}}),
+            false,
+            "BIND_LOCALHOST_ONLY",
+        ),
+        (
+            json!({"server_agent":{"listener":"none","loopback":"CLOSED","lan":"CLOSED"}}),
+            false,
+            "PORT_NOT_LISTENING",
+        ),
+        (
+            json!({"subnet_probe":"OPEN","public_probe":"FILTERED"}),
+            true,
+            "SECURITY_GROUP_BLOCKED",
+        ),
+        (
+            json!({"server_agent":{"lan":"OPEN"},"subnet_probe":"FILTERED"}),
+            true,
+            "HOST_FIREWALL_BLOCKED",
+        ),
+    ] {
+        assert_eq!(net::refine("CLOSED_UNVERIFIED", &p, filtered), want)
+    }
+}
+#[test]
+fn rules_safety() {
+    let rules = builtin();
+    for (line, c) in [
+        ("404 auth", "UNKNOWN"),
+        ("401", "UNKNOWN"),
+        ("403 signature denied", "AUTH_FAILED"),
+        ("stream already publishing", "STREAM_NAME_CONFLICT"),
+        ("publish rejected", "SERVER_REJECTED"),
+    ] {
+        assert_eq!(rules.classify(line), c)
+    }
+    let mut bad = rules.raw;
+    bad["rules"][0]["regex"] = json!(["("]);
+    assert!(media::Rules::parse(&bad.to_string()).is_none())
+}
+#[test]
+fn codecs() {
+    let data = json!({"streams":[{"codec_type":"video","codec_name":"hevc","bit_rate":"N/A"},{"codec_type":"video","codec_name":"h264"}]});
+    let (_, codes) = media::assess(data, &Options::default()).unwrap();
+    for c in [
+        "MEDIA_CODEC_INVALID",
+        "MEDIA_MULTIPLE_VIDEO",
+        "MEDIA_BITRATE_UNKNOWN",
+        "MEDIA_NO_AUDIO",
+    ] {
+        assert!(codes.contains(&c))
+    }
+}
+async fn mock(version: u8, length: usize) -> (Options, tokio::task::JoinHandle<()>) {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let o = opts(&format!(
+        "rtmp://{}/live/demo?sign=private",
+        l.local_addr().unwrap()
+    ));
+    let h = tokio::spawn(async move {
+        drop(l.accept().await.unwrap());
+        let (mut s, _) = l.accept().await.unwrap();
+        let mut c = [0; 1537];
+        s.read_exact(&mut c).await.unwrap();
+        assert_eq!(c[0], 3);
+        s.write_all(&[version]).await.unwrap();
+        if version == 3 {
+            for part in vec![9; length].chunks(107) {
+                s.write_all(part).await.unwrap()
+            }
+            if length == 3072 {
+                let mut echo = [0; 1536];
+                s.read_exact(&mut echo).await.unwrap();
+                assert_eq!(echo, [9; 1536])
+            }
+        }
+    });
+    (o, h)
+}
+#[tokio::test]
+async fn handshake_and_short_reads() {
+    for (ver, len, expected) in [(3, 3072, "INCONCLUSIVE"), (2, 0, "FAIL"), (3, 1900, "FAIL")] {
+        let (mut o, h) = mock(ver, len).await;
+        o.allow_push_original = true;
+        let r = diagnose(o, &builtin()).await;
+        h.await.unwrap();
+        assert_eq!(r["overall"], expected);
+        assert_eq!(r["checks"][3]["status"], "SKIP");
+        assert!(!r.to_string().contains("private"));
+        if expected == "FAIL" {
+            assert_eq!(r["failure_code"], "RTMP_HANDSHAKE_FAILED")
+        }
+    }
+}
+#[tokio::test]
+async fn deadline() {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut o = opts(&format!("rtmp://{}/live/test", l.local_addr().unwrap()));
+    o.global_timeout = 1;
+    let r = diagnose(o, &builtin()).await;
+    assert_eq!(r["failure_code"], "DIAG_TIMEOUT")
+}
+#[tokio::test]
+async fn multiple_errors() {
+    let mut o = opts("invalid");
+    o.input = Some("missing.mp4".into());
+    let r = diagnose(o, &builtin()).await;
+    assert_eq!(r["failure_codes"], json!(["URL_INVALID", "INPUT_INVALID"]));
+    assert_eq!(r["failed_stage"], "A")
+}

@@ -1,0 +1,571 @@
+{
+  "URL_INVALID": {
+    "code": "URL_INVALID",
+    "order": 0,
+    "stage": "A",
+    "severity": "fatal",
+    "advice": "检查协议、主机、应用路径及独立测试流名",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "URL_INVALID",
+    "added_in": "1.1"
+  },
+  "AUTH_PARAM_MISSING": {
+    "code": "AUTH_PARAM_MISSING",
+    "order": 1,
+    "stage": "A",
+    "severity": "fatal",
+    "advice": "补全签名参数并检查过期时间格式",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "AUTH_PARAM_MISSING",
+    "added_in": "1.1"
+  },
+  "AUTH_EXPIRED": {
+    "code": "AUTH_EXPIRED",
+    "order": 2,
+    "stage": "A",
+    "severity": "fatal",
+    "advice": "核对系统时钟并重新签发地址",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "AUTH_EXPIRED",
+    "added_in": "1.1"
+  },
+  "DNS_RESOLVE_FAILED": {
+    "code": "DNS_RESOLVE_FAILED",
+    "order": 3,
+    "stage": "B",
+    "severity": "fatal",
+    "advice": "检查域名与DNS配置",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "DNS_RESOLVE_FAILED",
+    "added_in": "1.1"
+  },
+  "DNS_TIMEOUT": {
+    "code": "DNS_TIMEOUT",
+    "order": 4,
+    "stage": "B",
+    "severity": "fatal",
+    "advice": "检查DNS服务器响应",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "DNS_TIMEOUT",
+    "added_in": "1.1"
+  },
+  "TARGET_DENIED": {
+    "code": "TARGET_DENIED",
+    "order": 5,
+    "stage": "B",
+    "severity": "fatal",
+    "advice": "目标解析与授权地址不一致",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "TARGET_DENIED",
+    "added_in": "1.1"
+  },
+  "ROUTE_UNREACHABLE": {
+    "code": "ROUTE_UNREACHABLE",
+    "order": 6,
+    "stage": "B",
+    "severity": "fatal",
+    "advice": "检查路由与网关",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "ROUTE_UNREACHABLE",
+    "added_in": "1.1"
+  },
+  "PORT_NOT_LISTENING": {
+    "code": "PORT_NOT_LISTENING",
+    "order": 7,
+    "stage": "B",
+    "severity": "fatal",
+    "advice": "检查推流服务和监听端口",
+    "confirmed": true,
+    "roles": [
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "CLOSED_UNVERIFIED",
+    "added_in": "1.1"
+  },
+  "BIND_LOCALHOST_ONLY": {
+    "code": "BIND_LOCALHOST_ONLY",
+    "order": 8,
+    "stage": "B",
+    "severity": "fatal",
+    "advice": "将监听地址调整为获准使用的网卡",
+    "confirmed": true,
+    "roles": [
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "CLOSED_UNVERIFIED",
+    "added_in": "1.1"
+  },
+  "CLOSED_UNVERIFIED": {
+    "code": "CLOSED_UNVERIFIED",
+    "order": 9,
+    "stage": "B",
+    "severity": "fatal",
+    "advice": "对端拒绝连接，请核对监听地址并排查防火墙REJECT",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "CLOSED_UNVERIFIED",
+    "added_in": "1.1"
+  },
+  "HOST_FIREWALL_BLOCKED": {
+    "code": "HOST_FIREWALL_BLOCKED",
+    "order": 10,
+    "stage": "B",
+    "severity": "fatal",
+    "advice": "核对主机防火墙与来源限制",
+    "confirmed": true,
+    "roles": [
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "NETWORK_BLOCKED_UNVERIFIED",
+    "added_in": "1.1"
+  },
+  "SECURITY_GROUP_BLOCKED": {
+    "code": "SECURITY_GROUP_BLOCKED",
+    "order": 11,
+    "stage": "B",
+    "severity": "fatal",
+    "advice": "核对云安全组的端口和来源限制",
+    "confirmed": true,
+    "roles": [
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "NETWORK_BLOCKED_UNVERIFIED",
+    "added_in": "1.1"
+  },
+  "PORT_BLOCKED_BY_POLICY": {
+    "code": "PORT_BLOCKED_BY_POLICY",
+    "order": 12,
+    "stage": "B",
+    "severity": "fatal",
+    "advice": "443可达，请核对1935端口策略",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "PORT_BLOCKED_BY_POLICY",
+    "added_in": "1.1"
+  },
+  "NETWORK_BLOCKED_UNVERIFIED": {
+    "code": "NETWORK_BLOCKED_UNVERIFIED",
+    "order": 13,
+    "stage": "B",
+    "severity": "fatal",
+    "advice": "补充同网段与公网对照结果",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "NETWORK_BLOCKED_UNVERIFIED",
+    "added_in": "1.1"
+  },
+  "PROBE_MISSING": {
+    "code": "PROBE_MISSING",
+    "order": 14,
+    "stage": "B",
+    "severity": "warning",
+    "advice": "补充内网地址",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "PROBE_MISSING",
+    "added_in": "1.1"
+  },
+  "PARTIAL_REACHABILITY": {
+    "code": "PARTIAL_REACHABILITY",
+    "order": 15,
+    "stage": "B",
+    "severity": "warning",
+    "advice": "部分节点异常，请逐个检查",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "PARTIAL_REACHABILITY",
+    "added_in": "1.1"
+  },
+  "RTMP_HANDSHAKE_FAILED": {
+    "code": "RTMP_HANDSHAKE_FAILED",
+    "order": 16,
+    "stage": "C",
+    "severity": "fatal",
+    "advice": "检查RTMP模块与端口映射",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "RTMP_HANDSHAKE_FAILED",
+    "added_in": "1.1"
+  },
+  "TLS_HANDSHAKE_FAILED": {
+    "code": "TLS_HANDSHAKE_FAILED",
+    "order": 17,
+    "stage": "C",
+    "severity": "fatal",
+    "advice": "检查TLS配置与SNI",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "TLS_HANDSHAKE_FAILED",
+    "added_in": "1.1"
+  },
+  "RTMPS_CERT_INVALID": {
+    "code": "RTMPS_CERT_INVALID",
+    "order": 18,
+    "stage": "C",
+    "severity": "fatal",
+    "advice": "检查证书有效期、主机名与信任链",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "RTMPS_CERT_INVALID",
+    "added_in": "1.1"
+  },
+  "RTMPS_NOT_SUPPORTED": {
+    "code": "RTMPS_NOT_SUPPORTED",
+    "order": 19,
+    "stage": "C",
+    "severity": "fatal",
+    "advice": "需要启用TLS",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "RTMPS_NOT_SUPPORTED",
+    "added_in": "1.1"
+  },
+  "FFMPEG_NOT_FOUND": {
+    "code": "FFMPEG_NOT_FOUND",
+    "order": 20,
+    "stage": "D",
+    "severity": "fatal",
+    "advice": "安装FFmpeg4或更高版本",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "FFMPEG_NOT_FOUND",
+    "added_in": "1.1"
+  },
+  "INPUT_INVALID": {
+    "code": "INPUT_INVALID",
+    "order": 21,
+    "stage": "D",
+    "severity": "fatal",
+    "advice": "检查本地文件权限与ffprobe",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "INPUT_INVALID",
+    "added_in": "1.1"
+  },
+  "RTMP_CONNECT_FAILED": {
+    "code": "RTMP_CONNECT_FAILED",
+    "order": 22,
+    "stage": "D",
+    "severity": "fatal",
+    "advice": "检查服务端连接拒绝原因",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "RTMP_CONNECT_FAILED",
+    "added_in": "1.1"
+  },
+  "AUTH_FAILED": {
+    "code": "AUTH_FAILED",
+    "order": 23,
+    "stage": "D",
+    "severity": "fatal",
+    "advice": "重新生成签名并核对权限",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "AUTH_FAILED",
+    "added_in": "1.1"
+  },
+  "STREAM_NAME_CONFLICT": {
+    "code": "STREAM_NAME_CONFLICT",
+    "order": 24,
+    "stage": "D",
+    "severity": "fatal",
+    "advice": "检查已有推流或使用独立测试流",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "STREAM_NAME_CONFLICT",
+    "added_in": "1.1"
+  },
+  "PUSH_TIMEOUT": {
+    "code": "PUSH_TIMEOUT",
+    "order": 25,
+    "stage": "D",
+    "severity": "fatal",
+    "advice": "检查带宽与服务端负载",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "PUSH_TIMEOUT",
+    "added_in": "1.1"
+  },
+  "SERVER_REJECTED": {
+    "code": "SERVER_REJECTED",
+    "order": 26,
+    "stage": "D",
+    "severity": "fatal",
+    "advice": "检查服务端拒绝原因",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "SERVER_REJECTED",
+    "added_in": "1.1"
+  },
+  "PUSH_NOT_EXECUTED": {
+    "code": "PUSH_NOT_EXECUTED",
+    "order": 27,
+    "stage": "D",
+    "severity": "warning",
+    "advice": "使用独立测试流验证发布权限",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "PUSH_NOT_EXECUTED",
+    "added_in": "1.1"
+  },
+  "MEDIA_CODEC_INVALID": {
+    "code": "MEDIA_CODEC_INVALID",
+    "order": 28,
+    "stage": "E",
+    "severity": "fatal",
+    "advice": "使用H.264视频与AAC音频",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "MEDIA_CODEC_INVALID",
+    "added_in": "1.1"
+  },
+  "MEDIA_LIMIT_EXCEEDED": {
+    "code": "MEDIA_LIMIT_EXCEEDED",
+    "order": 29,
+    "stage": "E",
+    "severity": "fatal",
+    "advice": "降低分辨率或码率",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "MEDIA_LIMIT_EXCEEDED",
+    "added_in": "1.1"
+  },
+  "MEDIA_BITRATE_UNKNOWN": {
+    "code": "MEDIA_BITRATE_UNKNOWN",
+    "order": 30,
+    "stage": "E",
+    "severity": "warning",
+    "advice": "码率未知，请核对编码设置",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "MEDIA_BITRATE_UNKNOWN",
+    "added_in": "1.1"
+  },
+  "MEDIA_NO_AUDIO": {
+    "code": "MEDIA_NO_AUDIO",
+    "order": 31,
+    "stage": "E",
+    "severity": "warning",
+    "advice": "检查是否需要音频",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "MEDIA_NO_AUDIO",
+    "added_in": "1.1"
+  },
+  "MEDIA_MULTIPLE_VIDEO": {
+    "code": "MEDIA_MULTIPLE_VIDEO",
+    "order": 32,
+    "stage": "E",
+    "severity": "warning",
+    "advice": "仅校验首个视频流",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "MEDIA_MULTIPLE_VIDEO",
+    "added_in": "1.1"
+  },
+  "SERVER_DIAG_UNAVAILABLE": {
+    "code": "SERVER_DIAG_UNAVAILABLE",
+    "order": 33,
+    "stage": "F",
+    "severity": "warning",
+    "advice": "检查服务端诊断接口与凭据",
+    "confirmed": false,
+    "roles": [
+      "server_agent"
+    ],
+    "client_fallback": "SERVER_DIAG_UNAVAILABLE",
+    "added_in": "1.1"
+  },
+  "DIAG_TIMEOUT": {
+    "code": "DIAG_TIMEOUT",
+    "order": 34,
+    "stage": "global",
+    "severity": "fatal",
+    "advice": "放宽超时或分段诊断",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "DIAG_TIMEOUT",
+    "added_in": "1.1"
+  },
+  "UNKNOWN": {
+    "code": "UNKNOWN",
+    "order": 35,
+    "stage": "global",
+    "severity": "fatal",
+    "advice": "证据不足，请检查本地客户端与服务日志",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "UNKNOWN",
+    "added_in": "1.1"
+  }
+}

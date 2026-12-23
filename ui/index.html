@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RTMP Check</title><link rel="stylesheet" href="style.css">
+<header><svg width="34" height="34" viewBox="0 0 34 34"><rect width="34" height="34" rx="9" fill="#153b39"/><path d="M7 15v4m5-9v14m5-19v24m5-17v10m5-8v6" stroke="#6df3c9" stroke-width="2.8"/></svg><b>RTMP Check</b><span>推流链路诊断</span><small>本机客户端　 /　 v1.1</small></header>
+<main>
+<form>
+<div class="row"><label for="url">推流地址</label><select id="mode" aria-label="检测范围"><option value="safe">仅检查链路</option><option value="test">独立测试流</option><option value="original">原流推送 · 3 秒</option></select></div>
+<div class="row"><input id="url" type="password" required autocomplete="off" placeholder="rtmps://host/live/stream?sign=…" spellcheck="false"><button id="run">开始诊断 →</button></div>
+<input id="test" type="password" placeholder="完整的独立测试地址（含签名），所有阶段将检查该地址" hidden>
+<details><summary>业务媒体校验 · 可选</summary><input id="input" placeholder="本地媒体文件绝对路径，仅供 ffprobe 读取"></details>
+</form>
+<section>
+<div class="row"><h2>诊断报告</h2><button type="button" id="save" disabled>导出 JSON ↓</button></div>
+<article><b id="status">等待诊断</b><p id="advice">默认检查地址、网络和协议握手，不发送音视频。完整推流验证需要选择测试流。</p></article>
+<div id="stages"></div>
+<details id="proof" hidden><summary>查看脱敏证据与完整报告</summary><pre></pre></details>
+<footer id="notice"></footer>
+</section></main>
+<dialog><h2>确认真实推流</h2><p id="risk"></p><div class="row"><button id="cancel">取消</button><button id="confirm">确认推流</button></div></dialog>
+<script src="app.js"></script></html>
