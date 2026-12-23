@@ -4,7 +4,7 @@ set -euo pipefail
 export XDG_STATE_HOME="$(mktemp -d)"
 export WEBKIT_DISABLE_DMABUF_RENDERER=1
 log="$XDG_STATE_HOME/rtmp-check/logs/diagnostic.log"
-target/release/rtmp-check &
+RTMP_CHECK_RESTART="${GITHUB_RUN_ID:-}" target/release/rtmp-check > "$XDG_STATE_HOME/ready" &
 pid=$!
 trap 'cat "$log" || true; kill "$pid" 2>/dev/null || true' EXIT
 win=$(timeout 25 xdotool search --sync --onlyvisible --name '^RTMP Check$' | head -1)
@@ -31,4 +31,7 @@ for n in 1 2; do
 done
 test "$(grep CLOSED_UNVERIFIED "$log" | grep -c '"stage":"B"')" -eq 2
 grep -q CLOSED_UNVERIFIED "$log"
+if [[ -n ${GITHUB_RUN_ID:-} ]]; then
+  grep -Fx "READY $GITHUB_RUN_ID" "$XDG_STATE_HOME/ready"
+fi
 kill -0 "$pid"

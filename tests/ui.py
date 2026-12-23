@@ -8,6 +8,10 @@ with sync_playwright() as p:
     page.on("pageerror",lambda e:errors.append(str(e)))
     page.add_init_script("""window.calls=[];
     window.__TAURI__={core:{invoke: async (name,args)=>{
+      if(name==='update_info')return {version:'1.1.0',number:'11',supported:true}
+      if(name==='check_update')return window.available||null
+      if(name==='update_progress')return 4096
+      if(name==='install_update'){window.installed=args.build;throw '校验失败'}
       if(name==='logs')return 'WORKER_EXIT'
       if(name==='ui_error')return
       if(name==='check')args=args.request
@@ -69,5 +73,19 @@ with sync_playwright() as p:
     for w in [720,1060]:
         page.set_viewport_size({"width":w,"height":700})
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.click("#updates")
+    page.wait_for_function("document.getElementById('updateTitle').textContent==='已是最新版本'")
+    page.click("#later")
+    page.evaluate("window.available={build:'123',tag:'v1.1.0-preview.12',size:1234567}")
+    page.click("#updates")
+    page.wait_for_selector("#upgrade")
+    assert "preview.12" in page.inner_text("#updateTitle")
+    page.click("#later")
+    assert not page.is_visible("#updatePanel")
+    page.click("#updates")
+    page.click("#upgrade")
+    page.wait_for_function("window.installed==='123'")
+    assert "校验失败" in page.inner_text("#updateMessage")
+    assert page.is_enabled("#run")
     assert not errors, errors
     browser.close()

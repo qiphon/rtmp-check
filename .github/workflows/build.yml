@@ -37,7 +37,7 @@ jobs:
           sudo setcap cap_net_raw+ep "$RUNNER_TEMP/$asset"
           "$RUNNER_TEMP/$asset" --mtr --raw -q 1 --max-hops 3 --timeout 900 --no-color --no-rdns -d disable-geoip 127.0.0.1
           NEXTTRACE_TEST="$RUNNER_TEMP/$asset" python3 tests/route.py
-      - run: node --check ui/app.js
+      - run: node --check ui/app.js && node --check ui/updates.js
       - run: python3 -m pip install playwright && python3 tests/ui.py
   desktop:
     needs: test
@@ -98,8 +98,6 @@ jobs:
           zip -Xj assets/rtmp-check-windows-x86_64.zip "$windows/rtmp-check.exe"
           test "$(tar tzf assets/rtmp-check-linux-x86_64.tar.gz)" = rtmp-check
           test "$(unzip -Z1 assets/rtmp-check-windows-x86_64.zip)" = rtmp-check.exe
-          cd assets
-          sha256sum *.tar.gz *.zip > SHA256SUMS
       - name: Upload, verify and publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -121,9 +119,19 @@ jobs:
           if [[ "$tag" == *-* ]]; then
             flags+=(--prerelease)
           fi
+          channel=manual
+          if [[ "$GITHUB_REF" == refs/heads/main || "$GITHUB_REF_TYPE" == tag ]]; then
+            channel=desktop
+          fi
+          python3 .github/scripts/update_manifest.py assets "$tag" "$channel"
+          (cd assets && sha256sum *.tar.gz *.zip updates.json > SHA256SUMS)
           if ! gh release view "$tag" --json id >/dev/null 2>&1; then
+            printf '%s\n%s\n%s\n' \
+              "Linux and Windows x86_64 single executable per platform. FFmpeg, ffprobe and NextTrace are external dependencies." \
+              "Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+              "Update-Channel: $channel" > release-notes.txt
             gh release create "$tag" "${flags[@]}" --draft --title "RTMP Check $tag" \
-              --notes "Linux and Windows x86_64 single executable per platform. Launch directly for GUI or pass check, rules or serve for CLI. FFmpeg, ffprobe and NextTrace are external dependencies. Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+              --notes-file release-notes.txt
           fi
           if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]; then
             gh release upload "$tag" assets/* --clobber
@@ -134,7 +142,7 @@ jobs:
             done
             gh release edit "$tag" --draft=false
           fi
-          gh release download "$tag" --dir verified --pattern 'rtmp-check-*' --pattern SHA256SUMS
+          gh release download "$tag" --dir verified --pattern 'rtmp-check-*' --pattern SHA256SUMS --pattern updates.json
           cmp assets/SHA256SUMS verified/SHA256SUMS
           (cd verified && sha256sum -c SHA256SUMS)
           gh release view "$tag" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"

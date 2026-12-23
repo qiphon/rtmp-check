@@ -3,12 +3,18 @@
     windows_subsystem = "windows"
 )]
 mod cli;
+#[cfg(any(feature = "desktop", test))]
+mod update;
 mod worker;
 use rtmp_check::logbook;
 
 #[cfg(feature = "desktop")]
 #[tauri::command]
-async fn check(request: worker::Request) -> Result<serde_json::Value, &'static str> {
+async fn check(
+    request: worker::Request,
+    state: tauri::State<'_, update::Updater>,
+) -> Result<serde_json::Value, &'static str> {
+    let _busy = state.busy.try_lock().map_err(|_| "UPDATE_BUSY")?;
     let result = worker::launch(request).await;
     if let Err(code) = &result {
         logbook::event(code, None)
@@ -78,11 +84,16 @@ fn main() {
 fn desktop() {
     logbook::event("DESKTOP_START", None);
     tauri::Builder::default()
+        .manage(update::Updater::default())
         .invoke_handler(tauri::generate_handler![
             check,
             export_report,
             logs,
-            ui_error
+            ui_error,
+            update::desktop::update_info,
+            update::desktop::check_update,
+            update::desktop::update_progress,
+            update::desktop::install_update
         ])
         .run(tauri::generate_context!())
         .expect("RTMP Check startup failed")

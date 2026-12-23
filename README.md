@@ -6,6 +6,14 @@ Tauri 2 中文桌面诊断工具。桌面、命令行和受限 HTTP 服务共享
 
 从 [Releases](https://github.com/qiphon/rtmp-check/releases) 下载 Windows 或 Linux 压缩包。每个平台只有一个程序，双击启动桌面，带 check、rules 或 serve 参数使用命令行。旧脚本需将命令名改为 rtmp-check。真实推流仍需 PATH 中有 FFmpeg 4+（lavfi、libx264、AAC），媒体校验需要 ffprobe。压缩包不含这些第三方工具。
 
+### 桌面自动升级
+
+使用 `v1.1.0-preview.11` 或更早版本时，需要先从 [Releases](https://github.com/qiphon/rtmp-check/releases) 手动下载一次带有「检查更新」的版本，解压到可写目录。Windows 和 Linux x86_64 桌面版每次启动会检查一次更新，也可以点击右上角「检查更新」。检查只访问 GitHub，不上传推流地址、推流码或诊断报告。命令行、服务端模式和本地开发构建不自动检查。
+
+按 GitHub Actions 运行 ID 比较版本，接收 main 的预览版及版本标签发布的包。发现新版可选择「稍后」。请先导出需要保留的报告，再点击「下载并升级」。程序会显示下载进度，优先使用四路分片，失败后改为单连接下载完整压缩包。发布流程生成 `updates.json`，客户端通过 HTTPS 获取清单，核对压缩包和程序的大小及 SHA-256。校验依赖 GitHub 发布源，没有独立的代码签名。
+
+校验通过后在原位置替换程序并自动重启。若 30 秒内未收到新版界面的启动确认，旧进程会尝试恢复原文件。上一个版本保存在程序旁的 `.rtmp-check.rollback/previous`（Windows 为 `.rtmp-check.exe.rollback/previous`）。如需手动恢复，请关闭程序，将备份复制回原目录并改回原程序名。
+
 ### 检查中断排查
 
 展开报告下方的「查看错误日志」，可刷新并查看最近 64 KiB。Windows 日志在 `%LOCALAPPDATA%\rtmp-check\logs\diagnostic.log`，Linux 默认在 `~/.local/state/rtmp-check/logs/diagnostic.log`，支持 XDG_STATE_HOME。约 1 MiB 轮换一次，保留上一份。仅记录时间、版本、进程号、阶段、状态码和异常位置等，不记录输入地址、文件路径或原始错误内容。
