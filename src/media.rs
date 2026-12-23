@@ -130,15 +130,10 @@ async fn process(
         String::from_utf8_lossy(data.make_contiguous()).into_owned(),
     ))
 }
-pub(crate) async fn push(
-    r: &mut Report,
-    t: &Target,
-    o: &Options,
-    rules: &Rules,
-) -> Result<(), Code> {
-    let (exit, ver) = process(&o.ffmpeg_path, &["-version"], false, 8192)
+async fn version(bin: &str) -> Result<(), ()> {
+    let (exit, ver) = process(bin, &["-version"], false, 8192)
         .await
-        .map_err(|_| "FFMPEG_NOT_FOUND")?;
+        .map_err(|_| ())?;
     let major = ver.split_whitespace().nth(2).and_then(|v| {
         v.trim_start_matches('n')
             .split('.')
@@ -147,8 +142,19 @@ pub(crate) async fn push(
             .ok()
     });
     if exit != 0 || major.unwrap_or(0) < 4 {
-        return Err("FFMPEG_NOT_FOUND");
+        return Err(());
     }
+    Ok(())
+}
+pub(crate) async fn push(
+    r: &mut Report,
+    t: &Target,
+    o: &Options,
+    rules: &Rules,
+) -> Result<(), Code> {
+    version(&o.ffmpeg_path)
+        .await
+        .map_err(|_| "FFMPEG_NOT_FOUND")?;
     let duration = if !o.allow_push_original && (o.test_url.is_some() || o.test_stream.is_some()) {
         o.push_duration
     } else {
@@ -214,6 +220,9 @@ pub async fn inspect(o: &Options, path: &str) -> Result<(Value, Vec<Code>), Code
     if !file.is_file() || o.input_type != "file" {
         return Err("INPUT_INVALID");
     }
+    version(&o.ffprobe_path)
+        .await
+        .map_err(|_| "FFPROBE_NOT_FOUND")?;
     let (status, out) = process(
         &o.ffprobe_path,
         &[

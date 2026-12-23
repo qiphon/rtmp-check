@@ -169,3 +169,40 @@ async fn multiple_errors() {
     assert_eq!(r["failure_codes"], json!(["URL_INVALID", "INPUT_INVALID"]));
     assert_eq!(r["failed_stage"], "A")
 }
+
+#[tokio::test]
+async fn ffmpeg_missing() {
+    let (mut o, h) = mock(3, 3072).await;
+    o.ffmpeg_path = "/missing/path/rtmp-check-ffmpeg".into();
+    o.allow_push_original = true;
+    o.yes = true;
+    let r = diagnose(o, &builtin()).await;
+    h.await.unwrap();
+    assert_eq!(r["failure_code"], "FFMPEG_NOT_FOUND");
+    assert_eq!(r["failed_stage"], "D");
+    assert_eq!(r["checks"][4]["status"], "SKIP");
+}
+
+#[tokio::test]
+async fn ipv6_and_refused() {
+    let Ok(listener) = TcpListener::bind("[::1]:0").await else {
+        return;
+    };
+    let address = listener.local_addr().unwrap();
+    assert_eq!(net::tcp(address, 1).await["state"], "OPEN");
+    drop(listener.accept().await.unwrap());
+    drop(listener);
+    assert_eq!(net::tcp(address, 1).await["state"], "CLOSED");
+}
+
+#[tokio::test]
+async fn server_diagnosis_degrades() {
+    let (mut o, h) = mock(3, 3072).await;
+    o.mode = "server_agent".into();
+    o.no_push = true;
+    o.server_api_url = Some("http://127.0.0.1:1/".into());
+    let r = diagnose(o, &builtin()).await;
+    h.await.unwrap();
+    assert_eq!(r["checks"][5]["code"], "SERVER_DIAG_UNAVAILABLE");
+    assert_eq!(r["overall"], "INCONCLUSIVE");
+}

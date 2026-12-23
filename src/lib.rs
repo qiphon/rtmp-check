@@ -266,7 +266,13 @@ impl Report {
         let reg = registry();
         let v = &mut self.v;
         let a = v["failure_codes"].as_array_mut().unwrap();
-        a.sort_by_key(|x| reg[x.as_str().unwrap()]["order"].as_u64().unwrap());
+        a.sort_by_key(|x| {
+            let c = &reg[x.as_str().unwrap()];
+            (
+                c["stage"].as_str().unwrap().as_bytes()[0],
+                c["order"].as_u64().unwrap(),
+            )
+        });
         let code = a.first().and_then(Value::as_str).unwrap_or("").to_owned();
         let mut skipped: Vec<_> = v["checks"]
             .as_array()

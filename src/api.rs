@@ -152,6 +152,21 @@ async fn rules(State(s): State<Shared>, h: HeaderMap) -> Reply {
     auth(&s, &h)?;
     Ok(Json(s.rules.lock().unwrap().raw.clone()))
 }
+async fn audit(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let response = next.run(req).await;
+    if !response.status().is_success() {
+        eprintln!(
+            "{} caller=api target=*** request={:032x} status={}",
+            now(),
+            rand::random::<u128>(),
+            response.status().as_u16()
+        );
+    }
+    response
+}
 pub async fn serve(path: String) -> std::io::Result<()> {
     let invalid = || {
         std::io::Error::other(
@@ -222,6 +237,7 @@ pub async fn serve(path: String) -> std::io::Result<()> {
         .route("/v1/diagnose/{id}", get(status))
         .route("/v1/rules", get(rules))
         .layer(DefaultBodyLimit::max(8192))
+        .layer(axum::middleware::from_fn(audit))
         .with_state(s);
     axum::serve(tokio::net::TcpListener::bind("127.0.0.1:8787").await?, app).await
 }

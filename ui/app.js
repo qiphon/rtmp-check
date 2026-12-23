@@ -22,17 +22,25 @@ $('mode').onchange=()=>{
   $('test').hidden=!$('test').required
 }
 const dialog=document.querySelector('dialog')
-$('cancel').onclick=()=>dialog.close('cancel')
-$('confirm').onclick=()=>dialog.close('ok')
+function confirmPush(){
+  return new Promise(resolve=>{
+    const finish=approved=>{
+      dialog.close()
+      resolve(approved)
+    }
+    $('cancel').onclick=()=>finish(false)
+    $('confirm').onclick=()=>finish(true)
+    dialog.oncancel=e=>{e.preventDefault();finish(false)}
+    dialog.showModal()
+  })
+}
 document.querySelector('form').onsubmit=async e=>{
   e.preventDefault()
   const mode=$('mode').value
   const args={url:$('url').value.trim(),input:$('input').value.trim()||null,test:mode==='test'?$('test').value.trim():null,original:mode==='original',confirmed:false}
   if(mode!=='safe'){
     $('risk').textContent=(args.original?'将向原流推送 3 秒。':'将向测试流推送 8 秒。')+'可能触发录制、转码、计费与告警。流由服务端按既定策略回收。'
-    dialog.returnValue=''
-    dialog.showModal()
-    if(!await new Promise(resolve=>dialog.onclose=()=>resolve(dialog.returnValue==='ok')))return
+    if(!await confirmPush())return
     args.confirmed=true
   }
   const controls=[...e.target.elements]

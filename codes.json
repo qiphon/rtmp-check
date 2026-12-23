@@ -567,5 +567,21 @@
     ],
     "client_fallback": "UNKNOWN",
     "added_in": "1.1"
+  },
+  "FFPROBE_NOT_FOUND": {
+    "code": "FFPROBE_NOT_FOUND",
+    "order": 36,
+    "stage": "E",
+    "severity": "fatal",
+    "advice": "请安装 ffprobe 4 或更高版本",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "MEDIA_CODEC_INVALID",
+    "added_in": "1.1"
   }
 }

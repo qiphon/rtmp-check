@@ -24,6 +24,7 @@ with sync_playwright() as p:
     assert page.evaluate("calls.length")==1
     page.click("#run")
     page.click("#confirm")
+    page.wait_for_function("window.calls.length === 2")
     page.wait_for_selector("#save:enabled")
     assert page.evaluate("calls[1].args.confirmed && calls[1].args.original")
     page.click("#save")
