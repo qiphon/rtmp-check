@@ -413,35 +413,71 @@ async fn replace(exe: &Path, temp: NamedTempFile, build: &str) -> Result<()> {
         fs::rename(&previous, exe).map_err(|_| "写入失败，请从 .rollback 目录恢复 previous。")?;
         return Err(WRITE);
     }
-    if launch(exe, build).await {
-        return Ok(());
+    if let Err(reason) = launch(exe, build).await {
+        fs::rename(&previous, exe).map_err(|_| "新版未启动，请从回滚目录恢复 previous。")?;
+        return Err(reason);
     }
-    fs::rename(&previous, exe).map_err(|_| "新版未启动，请从 .rollback 目录恢复 previous。")?;
-    Err("新版未能正常启动，已恢复原程序。")
+    Ok(())
 }
-async fn launch(exe: &Path, build: &str) -> bool {
+
+const SPAWN_FAILED: &str = "无法启动新版程序，已恢复原程序。";
+const WRONG_BUILD: &str = "新版启动确认不匹配，已恢复原程序。";
+const NO_READY: &str = "未收到新版启动确认，已恢复原程序。";
+const READY_TIMEOUT: &str = "新版启动超时，已恢复原程序。";
+
+fn executable_busy(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::ExecutableFileBusy
+        || (cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)))
+}
+
+async fn spawn_updated(exe: &Path, build: &str) -> std::io::Result<tokio::process::Child> {
     use std::process::Stdio;
-    use tokio::io::{AsyncBufReadExt, BufReader};
-    let Ok(mut child) = tokio::process::Command::new(exe)
-        .env("RTMP_CHECK_RESTART", build)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let mut line = String::new();
-    if let Some(pipe) = child.stdout.take() {
-        let mut input = BufReader::new(pipe);
-        let ready = tokio::time::timeout(Duration::from_secs(30), input.read_line(&mut line)).await;
-        if matches!(ready, Ok(Ok(_))) && line.trim() == format!("READY {build}") {
-            return true;
+    // A concurrent fork can retain a writable descriptor until exec, even after
+    // we closed our own copy. Retry only a busy image, never a started child.
+    let mut delays = [10, 20, 40, 80, 160, 320].into_iter();
+    loop {
+        let result = tokio::process::Command::new(exe)
+            .env("RTMP_CHECK_RESTART", build)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        match result {
+            Err(e) if executable_busy(&e) => {
+                let Some(ms) = delays.next() else {
+                    return Err(e);
+                };
+                tokio::time::sleep(Duration::from_millis(ms)).await;
+            }
+            other => return other,
         }
     }
+}
+
+async fn launch(exe: &Path, build: &str) -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut child = spawn_updated(exe, build).await.map_err(|error| {
+        #[cfg(test)]
+        eprintln!("Update spawn failed: {error}");
+        #[cfg(not(test))]
+        rtmp_check::logbook::event("UPDATE_SPAWN_FAILED", error.raw_os_error().map(i64::from));
+        SPAWN_FAILED
+    })?;
+    let mut line = String::new();
+    let reason = if let Some(pipe) = child.stdout.take() {
+        let mut input = BufReader::new(pipe);
+        match tokio::time::timeout(Duration::from_secs(30), input.read_line(&mut line)).await {
+            Ok(Ok(0)) | Ok(Err(_)) => NO_READY,
+            Ok(Ok(_)) if line.trim() == format!("READY {build}") => return Ok(()),
+            Ok(Ok(_)) => WRONG_BUILD,
+            Err(_) => READY_TIMEOUT,
+        }
+    } else {
+        NO_READY
+    };
     let _ = child.kill().await;
     let _ = child.wait().await;
-    false
+    Err(reason)
 }
 
 #[cfg(feature = "desktop")]
@@ -689,27 +725,56 @@ mod tests {
         }
     }
     #[cfg(unix)]
+    fn staged_script(dir: &Path, body: &str) -> NamedTempFile {
+        use std::os::unix::fs::PermissionsExt;
+        let mut temp = NamedTempFile::new_in(dir).unwrap();
+        writeln!(temp, "#!/bin/sh\n{body}").unwrap();
+        temp.as_file()
+            .set_permissions(fs::Permissions::from_mode(0o755))
+            .unwrap();
+        temp
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn restart_or_restore() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("demo");
         fs::write(&exe, "old").unwrap();
-        for ok in [false, true] {
-            let mut tmp = NamedTempFile::new_in(dir.path()).unwrap();
-            writeln!(tmp, "#!/bin/sh\necho READY {}", if ok { 12 } else { 99 }).unwrap();
-            tmp.as_file()
-                .set_permissions(fs::Permissions::from_mode(0o755))
-                .unwrap();
-            assert_eq!(replace(&exe, tmp, "12").await.is_ok(), ok);
-            if ok {
-                assert_eq!(
-                    fs::read_to_string(dir.path().join(".demo.rollback/previous")).unwrap(),
-                    "old"
-                )
-            } else {
-                assert_eq!(fs::read_to_string(&exe).unwrap(), "old")
-            }
+        for (body, reason) in [("echo READY 99", WRONG_BUILD), ("exit 1", NO_READY)] {
+            let result = replace(&exe, staged_script(dir.path(), body), "12").await;
+            assert_eq!(result, Err(reason));
+            assert_eq!(fs::read_to_string(&exe).unwrap(), "old");
         }
+        let temp = staged_script(dir.path(), "echo READY $RTMP_CHECK_RESTART");
+        replace(&exe, temp, "12").await.unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join(".demo.rollback/previous")).unwrap(),
+            "old"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn restart_with_busy_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("demo");
+        fs::write(&exe, "old").unwrap();
+        let temp = staged_script(dir.path(), "echo READY $RTMP_CHECK_RESTART");
+        let writer = temp.as_file().try_clone().unwrap();
+        // Poll replace first, so the first spawn must encounter ETXTBSY.
+        let (result, ()) = tokio::join!(
+            biased;
+            replace(&exe, temp, "12"),
+            async { drop(writer) }
+        );
+        result.unwrap();
+        let installed = fs::read(&exe).unwrap();
+        let blocked = staged_script(dir.path(), "echo READY 13");
+        let writer = blocked.as_file().try_clone().unwrap();
+        let result = replace(&exe, blocked, "13").await;
+        drop(writer);
+        assert_eq!(result, Err(SPAWN_FAILED));
+        assert_eq!(fs::read(&exe).unwrap(), installed);
     }
 }
