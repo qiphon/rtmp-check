@@ -163,7 +163,7 @@ async fn deadline() {
 }
 #[tokio::test]
 async fn multiple_errors() {
-    let mut o = opts("invalid");
+    let mut o = opts("http://invalid");
     o.input = Some("missing.mp4".into());
     let r = diagnose(o, &builtin()).await;
     assert_eq!(r["failure_codes"], json!(["URL_INVALID", "INPUT_INVALID"]));
@@ -205,4 +205,60 @@ async fn server_diagnosis_degrades() {
     h.await.unwrap();
     assert_eq!(r["checks"][5]["code"], "SERVER_DIAG_UNAVAILABLE");
     assert_eq!(r["overall"], "INCONCLUSIVE");
+}
+
+#[test]
+fn split_address_and_key() {
+    for (address, key, expected) in [
+        (
+            "push.example.org",
+            "room",
+            "rtmp://push.example.org/live/room",
+        ),
+        (
+            "push.example.org:1936",
+            "/show/room",
+            "rtmp://push.example.org:1936/show/room",
+        ),
+        (
+            "rtmps://push.example.org/app/",
+            "/room?sign=A%2FB+1",
+            "rtmps://push.example.org/app/room?sign=A%2FB+1",
+        ),
+        (
+            "rtmp://[::1]:1936/live?txSecret=%2B",
+            "room?txTime=FFFFFFFF",
+            "rtmp://[::1]:1936/live/room?txSecret=%2B&txTime=FFFFFFFF",
+        ),
+    ] {
+        let t = local_target(address, Some(key)).unwrap();
+        assert_eq!(t.raw, expected);
+        assert_eq!(t.display_stream(), "***");
+        assert!(!t.masked.contains("room"));
+    }
+    for key in ["?sign=abc", "../room", "rtmp://other/live/room", "foo#bar"] {
+        assert!(local_target("host", Some(key)).is_err());
+    }
+    let mut o = opts("push.example.org");
+    o.stream_key = Some("room".into());
+    o.test_url = Some("rtmp://push.example.org/live/room".into());
+    assert!(target(&o).is_err())
+}
+#[tokio::test]
+async fn endpoint_only_can_handshake_but_never_publish() {
+    for suffix in ["", "/live", "/live/"] {
+        let (mut o, h) = mock(3, 3072).await;
+        let addr = o.push_url.split('/').nth(2).unwrap();
+        o.push_url = format!("{addr}{suffix}");
+        o.allow_push_original = true;
+        o.yes = true;
+        let r = diagnose(o, &builtin()).await;
+        h.await.unwrap();
+        assert_eq!(r["checks"][2]["status"], "PASS");
+        assert_eq!(r["checks"][3]["status"], "SKIP");
+        assert!(r["stream_name"].is_null());
+        assert_eq!(r["overall"], "INCONCLUSIVE");
+    }
+    assert_eq!(target(&opts("push.example.org")).unwrap().port, 1935);
+    assert_eq!(target(&opts("rtmps://push.example.org")).unwrap().port, 443);
 }

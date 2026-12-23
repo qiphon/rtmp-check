@@ -13,7 +13,13 @@ sleep 3
 for n in 1 2; do
   xdotool mousemove --window "$win" 240 178 click 1
   xdotool key ctrl+a
-  xdotool type --delay 10 'rtmp://127.0.0.1:1/live/local'
+  if [[ "$n" == 1 ]]; then
+    xdotool type --delay 10 '127.0.0.1:1'
+  else
+    xdotool type --delay 10 'rtmp://127.0.0.1:1/live'
+    xdotool mousemove --window "$win" 240 234 click 1
+    xdotool type --delay 10 'local'
+  fi
   xdotool key Return
   for attempt in {1..60}; do
     kill -0 "$pid"
@@ -23,5 +29,6 @@ for n in 1 2; do
   test "$(grep -c CHECK_RETURNED "$log")" = "$n"
   sleep 1
 done
+test "$(grep CLOSED_UNVERIFIED "$log" | grep -c '"stage":"B"')" -eq 2
 grep -q CLOSED_UNVERIFIED "$log"
 kill -0 "$pid"

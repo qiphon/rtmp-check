@@ -192,7 +192,7 @@ pub(crate) async fn push(
         args.extend(["-tls_verify", "1", "-verifyhost", &t.host])
     }
     args.push(&t.raw);
-    r.v["side_effects_notice"]=json!(format!("测试流 {} 可能触发录制、转码、计费与业务告警，结束后按服务端策略回收。FFmpeg 仅为参考客户端。",t.stream));
+    r.v["side_effects_notice"]=json!(format!("测试流 {} 可能触发录制、转码、计费与业务告警，结束后按服务端策略回收。FFmpeg 仅为参考客户端。",t.display_stream()));
     let (exit, log) = timeout(
         sec(o.push_timeout),
         process(&o.ffmpeg_path, &args, true, o.max_log_bytes),

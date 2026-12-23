@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
     listener.listen()
     listener.settimeout(5)
     url = f"rtmp://127.0.0.1:{listener.getsockname()[1]}/live/test"
-    with subprocess.Popen(["target/debug/rtmp-check", "check", url, "--yes",
+    with subprocess.Popen(["target/debug/rtmp-check", "check", url.rsplit("/",1)[0], "--stream-key", "test", "--yes",
                            "--allow-push-original", "--input", str(clip),
                            "--json", "-"], stdout=subprocess.PIPE) as cli:
         listener.accept()[0].close()
@@ -41,6 +41,8 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
                     conn.sendall(bytes([3]) + bytes(1536) + c[1:])
                     read_exact(conn, 1536)
                     report = json.loads(cli.communicate(timeout=25)[0])
+                    assert report["stream_name"] == "***"
+                    assert "/live/test" not in str(report)
                     assert report["overall"] == "PASS_WITH_WARNINGS", report
                     assert "MEDIA_NO_AUDIO" in report["warning_codes"]
                     assert cli.returncode == 0

@@ -5,8 +5,10 @@
 <main>
 <form>
 <div class="row"><label for="url">推流地址</label><select id="mode" aria-label="检测范围"><option value="safe">仅检查链路</option><option value="test">独立测试流</option><option value="original">原流推送 · 3 秒</option></select></div>
-<div class="row"><input autofocus id="url" type="password" required autocomplete="off" placeholder="rtmps://host/live/stream?sign=…" spellcheck="false"><button id="run">开始诊断 →</button></div>
-<input id="test" type="password" placeholder="完整的独立测试地址（含签名），所有阶段将检查该地址" hidden>
+<div class="row"><input autofocus id="url" type="text" required autocomplete="off" placeholder="域名、rtmp://host/live 或完整推流地址" spellcheck="false"><button id="run">开始诊断 →</button></div>
+<div class="row" id="keyRow"><label for="streamKey">推流码</label><input id="streamKey" type="text" autocomplete="off" spellcheck="false" placeholder="可选 · 流名或流名?sign=…，完整地址可留空"></div>
+<p id="keyHint">只填域名可检查链路，默认使用 RTMP。域名加单段推流码时默认使用 /live。</p>
+<input id="test" type="text" autocomplete="off" spellcheck="false" placeholder="完整的独立测试地址（含签名），所有阶段将检查该地址" hidden>
 <details id="network"><summary>网络检测 · 路由追踪、MTR 与 DNS</summary>
 <div class="settings">
 <label>追踪协议<select id="trace"><option value="">关闭</option><option value="icmp">ICMP</option><option value="tcp">TCP · 推流端口</option><option value="udp">UDP · 推流端口</option></select></label>

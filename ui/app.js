@@ -20,6 +20,7 @@ render()
 $('mode').onchange=()=>{
   $('test').required=$('mode').value==='test'
   $('test').hidden=!$('test').required
+  $('keyRow').hidden=$('keyHint').hidden=$('test').required
 }
 const dialog=document.querySelector('dialog')
 function confirmPush(){
@@ -38,9 +39,17 @@ document.querySelector('form').onsubmit=async e=>{
   e.preventDefault()
   const mode=$('mode').value
   const args={url:$('url').value.trim(),input:$('input').value.trim()||null,test:mode==='test'?$('test').value.trim():null,original:mode==='original',confirmed:false}
+  args.stream_key=$('streamKey').value.trim()||null
   args.network={trace:$('trace').value,mtr:$('mtr').checked,rdns:$('rdns').checked,
     online_geo:$('geo').value==='online',mmdb:$('geo').value==='local'?$('mmdb').value.trim():null,
     resolver:$('resolver').value.trim()||null,trace_index:Number($('index').value)}
+  const parts=args.url.split('?')[0].replace(/^rtmps?:\/\//i,'').split('/').slice(1)
+  if(args.original&&!args.stream_key&&(parts.filter(Boolean).length<2||!parts.at(-1))){
+    $('streamKey').setCustomValidity('原流推送需要推流码或完整地址。只测域名请选择「仅检查链路」。')
+    $('streamKey').reportValidity()
+    $('streamKey').setCustomValidity('')
+    return
+  }
   if(mode!=='safe'){
     $('risk').textContent=(args.original?'将向原流推送 3 秒。':'将向测试流推送 8 秒。')+'可能触发录制、转码、计费与告警。流由服务端按既定策略回收。'
     if(!await confirmPush())return

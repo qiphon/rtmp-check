@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
     def invoke(args, data=b""):
         return subprocess.run([binary, *args], env=env, cwd=tmp, input=data, capture_output=True, timeout=15)
 
-    request = dict(url=url, original=False, confirmed=False, network={"trace_index":1})
+    request = dict(url=url.split("/app")[0], stream_key="app/hidden-stream?sign=hidden-token", original=False, confirmed=False, network={"trace_index":1})
     assert invoke(["--diagnostic-worker"], b"{invalid").returncode == 2
     for args, data, expected in [
         (["--diagnostic-worker"], json.dumps(request).encode(), 0),
@@ -24,6 +24,8 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as sock:
     ]:
         res = invoke(args, data)
         assert res.returncode == expected, (res.returncode, res.stderr)
+        if args[0]=="--diagnostic-worker":
+            assert b"hidden-stream" not in res.stdout and b"hidden-token" not in res.stdout
         assert json.loads(res.stdout)["failure_code"] == "CLOSED_UNVERIFIED"
     assert invoke(["rules", "list"]).returncode == 0
     log = Path(tmp, "rtmp-check", "logs", "diagnostic.log").read_text(encoding="utf8")

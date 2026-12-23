@@ -16,6 +16,7 @@ struct NetworkSettings {
 #[serde(deny_unknown_fields)]
 pub struct Request {
     url: String,
+    stream_key: Option<String>,
     test: Option<String>,
     input: Option<String>,
     original: bool,
@@ -38,6 +39,7 @@ fn execute() -> Result<(), &'static str> {
     let n = req.network;
     let options = Options {
         push_url: req.url,
+        stream_key: req.stream_key,
         test_url: req.test,
         input: req.input,
         allow_push_original: req.original,

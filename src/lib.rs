@@ -20,6 +20,7 @@ fn now() -> String {
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
     pub push_url: String,
+    pub stream_key: Option<String>,
     pub trace: String,
     pub mtr: bool,
     pub rdns: bool,
@@ -65,6 +66,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             push_url: String::new(),
+            stream_key: None,
             trace: String::new(),
             mtr: false,
             rdns: false,
@@ -121,8 +123,25 @@ struct Target {
     stream: String,
     raw: String,
     masked: String,
+    key_supplied: bool,
+}
+impl Target {
+    fn display_stream(&self) -> &str {
+        if self.key_supplied {
+            "***"
+        } else {
+            &self.stream
+        }
+    }
 }
 fn parse(s: &str) -> Result<Target, Code> {
+    let target = parse_endpoint(s)?;
+    if target.stream.is_empty() {
+        return Err("URL_INVALID");
+    }
+    Ok(target)
+}
+fn parse_endpoint(s: &str) -> Result<Target, Code> {
     let bad = "URL_INVALID";
     if s.chars()
         .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
@@ -132,13 +151,16 @@ fn parse(s: &str) -> Result<Target, Code> {
     }
     let u = Url::parse(s).map_err(|_| bad)?;
     let host = u.host_str().ok_or(bad)?.trim_matches(['[', ']']).to_owned();
-    let stream = u.path().rsplit('/').next().ok_or(bad)?.to_string();
+    let stream = if u.path().split('/').filter(|p| !p.is_empty()).count() >= 2 {
+        u.path().rsplit('/').next().unwrap_or_default().to_owned()
+    } else {
+        String::new()
+    };
     if !u.username().is_empty()
         || u.password().is_some()
         || u.fragment().is_some()
         || u.port() == Some(0)
-        || stream.is_empty()
-        || u.path().split('/').filter(|p| !p.is_empty()).count() < 2
+        || host.is_empty()
     {
         return Err(bad);
     }
@@ -154,10 +176,63 @@ fn parse(s: &str) -> Result<Target, Code> {
         stream,
         raw: s.into(),
         masked: masked.to_string(),
+        key_supplied: false,
     })
 }
+// Keep signed paths and query bytes unchanged. Only local clients accept a bare host.
+fn local_target(address: &str, key: Option<&str>) -> Result<Target, Code> {
+    let address = address.trim();
+    let path = address.split('?').next().unwrap_or_default();
+    let raw = if path.contains("://") {
+        address.to_string()
+    } else {
+        format!("rtmp://{address}")
+    };
+    let base = parse_endpoint(&raw)?;
+    let Some(key) = key.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(base);
+    };
+    let (prefix, query) = raw.split_once('?').unwrap_or((&raw, ""));
+    let (tail, params) = key.split_once('?').unwrap_or((key, ""));
+    let tail = tail.trim_start_matches('/');
+    if tail.is_empty()
+        || tail.contains("://")
+        || tail.contains('#')
+        || tail.split('/').any(|part| {
+            let p = part.to_ascii_lowercase().replace("%2e", ".");
+            matches!(p.as_str(), "" | "." | "..")
+        })
+    {
+        return Err("URL_INVALID");
+    }
+    let mut joined = prefix.trim_end_matches('/').to_string();
+    if Url::parse(&raw)
+        .map_err(|_| "URL_INVALID")?
+        .path()
+        .trim_matches('/')
+        .is_empty()
+        && !tail.contains('/')
+    {
+        joined.push_str("/live");
+    }
+    joined.push('/');
+    joined.push_str(tail);
+    for value in [query, params].into_iter().filter(|v| !v.is_empty()) {
+        joined.push(if joined.contains('?') { '&' } else { '?' });
+        joined.push_str(value)
+    }
+    let mut t = parse(&joined)?;
+    let mut masked = Url::parse(&joined).map_err(|_| "URL_INVALID")?;
+    masked.set_path("/***");
+    if masked.query().is_some() {
+        masked.set_query(Some("***"))
+    }
+    t.masked = masked.to_string();
+    t.key_supplied = true;
+    Ok(t)
+}
 fn target(o: &Options) -> Result<Target, Code> {
-    let original = parse(&o.push_url)?;
+    let original = local_target(&o.push_url, o.stream_key.as_deref())?;
     let t = match (&o.test_url, &o.test_stream) {
         (Some(s), None) => parse(s)?,
         (None, Some(name))
@@ -168,7 +243,10 @@ fn target(o: &Options) -> Result<Target, Code> {
                 && name != "."
                 && name != ".." =>
         {
-            let (path, q) = o.push_url.split_once('?').unwrap_or((&o.push_url, ""));
+            if original.stream.is_empty() {
+                return Err("URL_INVALID");
+            }
+            let (path, q) = original.raw.split_once('?').unwrap_or((&original.raw, ""));
             let base = path.rsplit_once('/').ok_or("URL_INVALID")?.0;
             parse(&format!(
                 "{base}/{name}{}",
@@ -352,8 +430,18 @@ async fn chain(r: &mut Report, o: &Options, rules: &media::Rules) -> Result<(), 
     logbook::event("PRECHECK", None);
     let t = target(o)?;
     r.v["push_url"] = json!(t.masked);
-    r.v["stream_name"] = json!(t.stream);
-    r.pass("A", auth(&t, o)?);
+    if !t.stream.is_empty() {
+        r.v["stream_name"] = json!(t.display_stream());
+    }
+    let auth_detail = auth(&t, o)?;
+    r.pass(
+        "A",
+        if t.stream.is_empty() {
+            format!("仅检查链路 · {}:{}", t.host, t.port)
+        } else {
+            auth_detail
+        },
+    );
     let endpoint = format!("{}:{}", t.host, t.port);
     if o.probes["target"] == endpoint {
         for role in ["server_agent", "subnet_probe", "public_probe"] {
@@ -425,7 +513,7 @@ async fn chain(r: &mut Report, o: &Options, rules: &media::Rules) -> Result<(), 
     r.probes["target"] = json!(endpoint);
     r.v["probe_result"] = r.probes.clone();
     result?;
-    if o.wants_push() && o.yes {
+    if o.wants_push() && o.yes && !t.stream.is_empty() {
         logbook::event("PUSH_START", None);
         if let Err(c) = media::push(r, &t, o, rules).await {
             r.issue(c);
@@ -435,9 +523,18 @@ async fn chain(r: &mut Report, o: &Options, rules: &media::Rules) -> Result<(), 
         }
     } else {
         r.warn("PUSH_NOT_EXECUTED");
-        r.check("D", "SKIP", None, "未授权或已关闭推流")
+        r.check(
+            "D",
+            "SKIP",
+            None,
+            if t.stream.is_empty() {
+                "未提供推流码或完整流地址，仅检查链路"
+            } else {
+                "未授权或已关闭推流"
+            },
+        )
     }
-    if !o.dry_run && o.mode == "server_agent" {
+    if !t.stream.is_empty() && !o.dry_run && o.mode == "server_agent" {
         if let Some(url) = &o.server_api_url {
             let status = timeout(sec(3), async {
                 let client = reqwest::Client::builder()

@@ -22,11 +22,17 @@ with sync_playwright() as p:
     }}}""")
     page.goto(Path("ui/index.html").resolve().as_uri())
     assert page.locator("#stages>div").count()==6, errors
-    page.fill("#url","rtmp://localhost/live/test")
+    assert page.get_attribute("#url","type")=="text"
+    assert page.get_attribute("#streamKey","type")=="text"
+    page.fill("#url","localhost")
     page.click("#run")
     page.wait_for_selector("#save:enabled")
     assert not page.evaluate("calls[0].args.confirmed")
+    assert page.evaluate("calls[0].args.url==='localhost' && calls[0].args.stream_key===null")
     page.select_option("#mode","original")
+    page.click("#run")
+    assert not page.is_visible("dialog")
+    page.fill("#streamKey","room?sign=a%2Bb")
     page.click("#run")
     page.click("#cancel")
     assert page.evaluate("calls.length")==1
@@ -35,6 +41,7 @@ with sync_playwright() as p:
     page.wait_for_function("window.calls.length === 2")
     page.wait_for_selector("#save:enabled")
     assert page.evaluate("calls[1].args.confirmed && calls[1].args.original")
+    assert page.evaluate("calls[1].args.stream_key==='room?sign=a%2Bb'")
     page.click("#save")
     assert page.evaluate("calls[2].name")=="export_report"
     assert not page.is_visible("#path")

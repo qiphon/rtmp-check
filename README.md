@@ -24,6 +24,18 @@ python3 tests/loopback.py
 
 桌面默认只执行 A 地址预检、B DNS 与 TCP、C 协议握手。填入本地文件绝对路径后额外运行 E。选择独立测试流会切换整条诊断链路至该签名地址。原流模式需确认，最多推送 3 秒。导出按钮写入系统下载目录。
 
+## 推流地址与推流码
+
+两个输入框均明文显示。只填域名（如 push.example.org）默认使用 RTMP 1935，RTMPS 请带 rtmps://（默认 443）。仅检查链路可以省略推流码，不会发布。若需要推流，可填写完整地址并留空推流码，或拆分填写。
+
+| 推流地址 | 推流码 | 拼接结果 |
+| --- | --- | --- |
+| push.example.org | room | rtmp://push.example.org/live/room |
+| rtmps://push.example.org/show | room?sign=xxx | rtmps://push.example.org/show/room?sign=xxx |
+| push.example.org:1936 | app/room | rtmp://push.example.org:1936/app/room |
+
+拆分输入的推流码在报告中隐藏。不要把明文输入框截图发给他人。CLI 支持 `--stream-key`，如需避免凭据出现在命令行历史中，可改用本地受限配置中的 stream_key 字段。
+
 ## 命令行
 
 ```sh
