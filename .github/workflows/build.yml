@@ -8,6 +8,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: cli-tests
       - run: cargo test --locked
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg traceroute
       - run: cargo build --locked --bin rtmp-diag && python3 tests/loopback.py
@@ -26,6 +29,8 @@ jobs:
           chmod +x "$asset"
           cd "$GITHUB_WORKSPACE"
           unset GH_TOKEN
+          sudo setcap cap_net_raw+ep "$RUNNER_TEMP/$asset"
+          "$RUNNER_TEMP/$asset" --mtr --raw -q 1 --max-hops 3 --timeout 900 --no-color --no-rdns -d disable-geoip 127.0.0.1
           NEXTTRACE_TEST="$RUNNER_TEMP/$asset" python3 tests/route.py
       - run: node --check ui/app.js
       - run: python3 -m pip install playwright && python3 tests/ui.py
