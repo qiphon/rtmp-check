@@ -39,8 +39,49 @@ jobs:
           NEXTTRACE_TEST="$RUNNER_TEMP/$asset" python3 tests/route.py
       - run: node --check ui/app.js && node --check ui/updates.js
       - run: python3 -m pip install playwright && python3 tests/ui.py
+  media:
+    name: Build FFmpeg (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux, windows]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: media-bin
+          key: media-ubuntu24-${{ matrix.target }}-${{ hashFiles('.github/scripts/build-media.sh') }}
+      - name: Compile pinned FFmpeg and x264
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm pkg-config libssl-dev
+          if [[ "${{ matrix.target }}" == windows ]]; then
+            sudo apt-get install -y gcc-mingw-w64-x86-64
+          fi
+          bash .github/scripts/build-media.sh "${{ matrix.target }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: media-${{ matrix.target }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            media-bin/ff*.gz
+            media-bin/ff*.sha256
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'linux'
+        with:
+          name: media-sources
+          if-no-files-found: error
+          compression-level: 0
+          path: media-bin/media-sources.tar.gz
+
   desktop:
-    needs: test
+    needs: [test, media]
     strategy:
       fail-fast: false
       matrix:
@@ -52,7 +93,14 @@ jobs:
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev xvfb xdotool xauth dbus-x11
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked --release --features custom-protocol --bin rtmp-check
+      - uses: actions/download-artifact@v7
+        with:
+          name: media-${{ runner.os == 'Windows' && 'windows' || 'linux' }}
+          path: media-bin
+      - run: cargo build --locked --release --features custom-protocol,embedded-media --bin rtmp-check
+      - run: cargo test --locked --release --features custom-protocol,embedded-media --lib bundled_media::tests
+      - name: Verify embedded push and media inspection without PATH
+        run: python tests/loopback.py --embedded
       - name: Smoke test the packaged executable
         run: python tests/single_binary.py release
       - name: Repeat checks in the native Linux desktop window
@@ -82,10 +130,14 @@ jobs:
         with:
           pattern: rtmp-check-*
           path: downloads
+      - uses: actions/download-artifact@v7
+        with:
+          name: media-sources
+          path: assets
       - name: Package both platforms and calculate checksums
         run: |
           set -euo pipefail
-          mkdir assets
+          test -s assets/media-sources.tar.gz
           linux=downloads/rtmp-check-ubuntu-24.04
           windows=downloads/rtmp-check-windows-latest
           test -s "$linux/rtmp-check"
@@ -127,7 +179,7 @@ jobs:
           (cd assets && sha256sum *.tar.gz *.zip updates.json > SHA256SUMS)
           if ! gh release view "$tag" --json id >/dev/null 2>&1; then
             printf '%s\n%s\n%s\n' \
-              "Linux and Windows x86_64 single executable per platform. FFmpeg, ffprobe and NextTrace are external dependencies." \
+              "Linux and Windows x86_64 single executable per platform. Includes FFmpeg 8.1.4, ffprobe and x264 (GPLv3 or later). Corresponding sources, licenses and build script: media-sources.tar.gz. NextTrace remains optional." \
               "Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
               "Update-Channel: $channel" > release-notes.txt
             gh release create "$tag" "${flags[@]}" --draft --title "RTMP Check $tag" \
@@ -142,7 +194,7 @@ jobs:
             done
             gh release edit "$tag" --draft=false
           fi
-          gh release download "$tag" --dir verified --pattern 'rtmp-check-*' --pattern SHA256SUMS --pattern updates.json
+          gh release download "$tag" --dir verified --pattern 'rtmp-check-*' --pattern SHA256SUMS --pattern updates.json --pattern media-sources.tar.gz
           cmp assets/SHA256SUMS verified/SHA256SUMS
           (cd verified && sha256sum -c SHA256SUMS)
           gh release view "$tag" --json url --jq .url >> "$GITHUB_STEP_SUMMARY"

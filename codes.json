@@ -320,7 +320,7 @@
     "order": 20,
     "stage": "D",
     "severity": "fatal",
-    "advice": "请安装 FFmpeg 4+ 并加入系统 PATH，重启工具后再验证推流。",
+    "advice": "无法启动 FFmpeg。请检查临时目录的写入和执行权限、安全软件拦截记录或自定义 ffmpeg_path。",
     "confirmed": false,
     "roles": [
       "client",
@@ -573,7 +573,7 @@
     "order": 36,
     "stage": "E",
     "severity": "fatal",
-    "advice": "请安装 ffprobe 4 或更高版本",
+    "advice": "无法启动 ffprobe。请检查临时目录的写入和执行权限、安全软件拦截记录或自定义 ffprobe_path。",
     "confirmed": false,
     "roles": [
       "client",

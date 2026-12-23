@@ -1,5 +1,9 @@
 """Exercise the production CLI with a local FFmpeg RTMP listener only."""
+import gzip
+import hashlib
 import json
+import os
+import sys
 import socket
 import select
 import subprocess
@@ -46,8 +50,30 @@ def verify_publish(data, endpoint):
 
 
 with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
+    embedded = "--embedded" in sys.argv
+    program = Path("target", "release" if embedded else "debug",
+                   "rtmp-check.exe" if os.name == "nt" else "rtmp-check").resolve()
+    env = os.environ.copy()
+    ffmpeg, ffprobe = "ffmpeg", "ffprobe"
+    if embedded:
+        # Use a separate copy for the receiver. The app runs from an empty
+        # directory without PATH and must unpack its own tools.
+        def reference(tool):
+            name = tool + (".exe" if os.name == "nt" else "")
+            path = Path(tmp, name)
+            data = gzip.decompress(Path("media-bin", tool + ".gz").read_bytes())
+            assert hashlib.sha256(data).hexdigest() == Path("media-bin", tool + ".sha256").read_text().strip()
+            path.write_bytes(data)
+            path.chmod(0o700)
+            return str(path)
+        ffmpeg, ffprobe = reference("ffmpeg"), reference("ffprobe")
+        protocols = subprocess.check_output([ffmpeg, "-hide_banner", "-protocols"]).decode()
+        assert {"rtmp", "rtmps"} <= set(protocols.split("Output:")[-1].split())
+        scratch = Path(tmp, "empty")
+        scratch.mkdir()
+        env.update(PATH="", TMPDIR=str(scratch), TEMP=str(scratch), TMP=str(scratch))
     clip = Path(tmp) / "clip.mp4"
-    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+    subprocess.run([ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i",
                     "testsrc2=size=160x90:rate=15", "-c:v", "libx264",
                     "-t", "1", str(clip)], check=True)
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -59,15 +85,16 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
         port.bind(("127.0.0.1", 0))
         receiver_address = port.getsockname()
     url = f"rtmp://127.0.0.1:{receiver_address[1]}/live/room"
-    with subprocess.Popen(["target/debug/rtmp-check", "check", endpoint, "--stream-key", "nested/room?sign=A%2BB+C", "--yes",
+    with subprocess.Popen([str(program), "check", endpoint, "--stream-key", "nested/room?sign=A%2BB+C", "--yes",
                            "--allow-push-original", "--input", str(clip),
-                           "--json", "-"], stdout=subprocess.PIPE) as cli:
+                           "--json", "-"], stdout=subprocess.PIPE, env=env,
+                          cwd=scratch if embedded else None) as cli:
         listener.accept()[0].close()
         with listener.accept()[0] as conn:
             conn.settimeout(5)
             c = read_exact(conn, 1537)
 
-            with subprocess.Popen(["ffmpeg", "-v", "error", "-listen", "1",
+            with subprocess.Popen([ffmpeg, "-v", "error", "-listen", "1",
                                    "-i", url, "-c", "copy", "-y", str(Path(tmp)/"out.flv")]) as receiver:
                 try:
                     import time
@@ -85,9 +112,11 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
                     assert cli.returncode == 0
                     receiver.wait(5)
                     assert (Path(tmp)/"out.flv").stat().st_size > 1024
-                    info = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_streams", "-of", "json", str(Path(tmp)/"out.flv")]))
+                    info = json.loads(subprocess.check_output([ffprobe, "-v", "error", "-show_streams", "-of", "json", str(Path(tmp)/"out.flv")]))
                     assert {"h264","aac"} <= {s["codec_name"] for s in info["streams"]}
-                    subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(Path(tmp)/"out.flv"), "-f", "null", "-"], check=True)
+                    subprocess.run([ffmpeg, "-v", "error", "-xerror", "-i", str(Path(tmp)/"out.flv"), "-f", "null", "-"], check=True)
+                    if embedded:
+                        assert not list(scratch.glob("rtmp-check-*")), "temporary tools left behind"
                     print("Loopback publish and media check passed")
                 finally:
                     receiver.kill()

@@ -9,6 +9,7 @@ name="rtmp-check"
 path="src/main.rs"
 [features]
 desktop=["dep:tauri","dep:tauri-build","dep:png"]
+embedded-media=[]
 custom-protocol=["desktop","tauri/custom-protocol"]
 
 [build-dependencies]

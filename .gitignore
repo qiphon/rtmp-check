@@ -5,3 +5,5 @@
 /icons
 *.active
 *.previous
+
+/media-bin/

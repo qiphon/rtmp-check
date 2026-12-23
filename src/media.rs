@@ -1,5 +1,5 @@
 use super::*;
-use std::process::Stdio;
+use std::{path::Path, process::Stdio};
 use tokio::{io::AsyncReadExt, process::Command};
 #[derive(Deserialize)]
 struct Rule {
@@ -92,12 +92,14 @@ impl Rules {
     }
 }
 async fn process(
-    bin: &str,
+    bin: &Path,
     args: &[&str],
     stderr: bool,
     limit: usize,
 ) -> Result<(i32, String), ()> {
     let mut cmd = Command::new(bin);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     cmd.args(args)
         .kill_on_drop(true)
         .stdin(Stdio::null())
@@ -108,7 +110,20 @@ async fn process(
     } else {
         cmd.stdout(Stdio::piped());
     }
-    let mut child = cmd.spawn().map_err(|_| ())?;
+    let mut attempts = 0;
+    let mut child = loop {
+        match cmd.spawn() {
+            Ok(child) => break child,
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 4 => {
+                attempts += 1;
+                tokio::time::sleep(Duration::from_millis(10 * attempts)).await;
+            }
+            Err(err) => {
+                logbook::event("MEDIA_SPAWN_FAILED", err.raw_os_error().map(i64::from));
+                return Err(());
+            }
+        }
+    };
     let mut pipe: Box<dyn tokio::io::AsyncRead + Unpin + Send> = if stderr {
         Box::new(child.stderr.take().unwrap())
     } else {
@@ -130,7 +145,7 @@ async fn process(
         String::from_utf8_lossy(data.make_contiguous()).into_owned(),
     ))
 }
-async fn version(bin: &str) -> Result<(), ()> {
+async fn version(bin: &Path) -> Result<(), ()> {
     let (exit, ver) = process(bin, &["-version"], false, 8192)
         .await
         .map_err(|_| ())?;
@@ -152,9 +167,15 @@ pub(crate) async fn push(
     o: &Options,
     rules: &Rules,
 ) -> Result<(), Code> {
-    version(&o.ffmpeg_path)
+    #[cfg(feature = "embedded-media")]
+    let bundled = crate::bundled_media::Tool::resolve("ffmpeg", &o.ffmpeg_path)
         .await
         .map_err(|_| "FFMPEG_NOT_FOUND")?;
+    #[cfg(feature = "embedded-media")]
+    let bin = bundled.path.as_path();
+    #[cfg(not(feature = "embedded-media"))]
+    let bin = Path::new(&o.ffmpeg_path);
+    version(bin).await.map_err(|_| "FFMPEG_NOT_FOUND")?;
     let duration = if !o.allow_push_original && (o.test_url.is_some() || o.test_stream.is_some()) {
         o.push_duration
     } else {
@@ -215,7 +236,7 @@ pub(crate) async fn push(
     r.v["side_effects_notice"]=json!(format!("测试流 {} 可能触发录制、转码、计费与业务告警，结束后按服务端策略回收。FFmpeg 仅为参考客户端。",t.display_stream()));
     let (exit, log) = timeout(
         sec(o.push_timeout),
-        process(&o.ffmpeg_path, &args, true, o.max_log_bytes),
+        process(bin, &args, true, o.max_log_bytes),
     )
     .await
     .map_err(|_| "PUSH_TIMEOUT")?
@@ -245,11 +266,17 @@ pub async fn inspect(o: &Options, path: &str) -> Result<(Value, Vec<Code>), Code
     if !file.is_file() || o.input_type != "file" {
         return Err("INPUT_INVALID");
     }
-    version(&o.ffprobe_path)
+    #[cfg(feature = "embedded-media")]
+    let bundled = crate::bundled_media::Tool::resolve("ffprobe", &o.ffprobe_path)
         .await
         .map_err(|_| "FFPROBE_NOT_FOUND")?;
+    #[cfg(feature = "embedded-media")]
+    let bin = bundled.path.as_path();
+    #[cfg(not(feature = "embedded-media"))]
+    let bin = Path::new(&o.ffprobe_path);
+    version(bin).await.map_err(|_| "FFPROBE_NOT_FOUND")?;
     let (status, out) = process(
-        &o.ffprobe_path,
+        bin,
         &[
             "-v",
             "error",

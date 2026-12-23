@@ -3,6 +3,8 @@ use serde_json::{json, Value};
 use tokio::time::{timeout, Duration};
 use url::Url;
 pub mod api;
+#[cfg(feature = "embedded-media")]
+mod bundled_media;
 pub mod logbook;
 pub mod media;
 mod net;

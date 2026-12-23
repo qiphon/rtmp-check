@@ -4,7 +4,15 @@ Tauri 2 中文桌面诊断工具。桌面、命令行和受限 HTTP 服务共享
 
 ## 运行
 
-从 [Releases](https://github.com/qiphon/rtmp-check/releases) 下载 Windows 或 Linux 压缩包。每个平台只有一个程序，双击启动桌面，带 check、rules 或 serve 参数使用命令行。旧脚本需将命令名改为 rtmp-check。真实推流仍需 PATH 中有 FFmpeg 4+（lavfi、libx264、AAC），媒体校验需要 ffprobe。压缩包不含这些第三方工具。
+从 [Releases](https://github.com/qiphon/rtmp-check/releases) 下载 Windows 或 Linux 压缩包。每个平台只有一个程序，双击启动桌面，带 check、rules 或 serve 参数使用命令行。旧脚本需将命令名改为 rtmp-check。Windows 和 Linux x86_64 发布版均内置 FFmpeg 与 ffprobe，无需单独安装、配置 PATH 或在首次推流时下载。
+
+### 内置 FFmpeg
+
+仅检查链路时不会启动 FFmpeg。确认真实推流后，程序按需将 FFmpeg 解压到独立的临时目录，核对 SHA-256 后启动。提供本地媒体文件时，ffprobe 同样按需解压。正常结束后自动清理。临时目录需要写入和执行权限。若仍出现 `FFMPEG_NOT_FOUND` 或 `FFPROBE_NOT_FOUND`，请检查错误日志中的 `MEDIA_EXTRACT_FAILED`、`MEDIA_SPAWN_FAILED` 和安全软件记录。
+
+内置版支持 RTMP、RTMPS 推流和 MP4、FLV、MKV、TS 等常见媒体的检查。CLI 可通过 `--ffmpeg-path` 和 `--ffprobe-path` 指定自己的完整可执行文件路径。命令行自定义工具需为 4.0 或更高版本并具备对应能力。
+
+发布版使用 [FFmpeg 8.1.4](https://github.com/FFmpeg/FFmpeg/tree/b591b1fc0f69af869a2462963b96ef8aeeb456b6) 与 [x264](https://github.com/mirror/x264/tree/c24e06c2e184345ceb33eb20a15d1024d9fd3497) 构建的独立命令行程序（GPLv3 或更高版本）。同一 Release 中的 `media-sources.tar.gz` 提供对应源码、许可证和构建脚本，使用软件无需额外下载该文件。
 
 ### 桌面自动升级
 
@@ -30,13 +38,15 @@ cargo build --locked --bin rtmp-check
 python3 tests/loopback.py
 ```
 
+上述本地开发命令使用系统媒体工具。复现发布版时，在 Ubuntu 24.04 安装 `build-essential nasm pkg-config libssl-dev`，执行 `bash .github/scripts/build-media.sh linux`。Windows 目标另装 `gcc-mingw-w64-x86-64`，将脚本参数换为 `windows` 并将生成的 `media-bin` 目录复制到 Windows 仓库根目录。在目标系统使用 `cargo build --locked --release --features custom-protocol,embedded-media --bin rtmp-check` 构建，再运行 `python tests/loopback.py --embedded` 验证。
+
 桌面默认只执行 A 地址预检、B DNS 与 TCP、C 协议握手。填入本地文件绝对路径后额外运行 E。选择独立测试流会切换整条诊断链路至该签名地址。原流模式需确认，最多推送 3 秒。导出按钮写入系统下载目录。
 
 ## 用 OBS 的配置验证推流
 
 「链路通过 · 未执行推流」（`PUSH_NOT_EXECUTED`）表示地址预检、TCP 和握手已通过，但没有发送发布请求。单击「检查链路」或在默认模式下按 Enter 只检查链路，即使填写了推流码也不会发布。此时 JSON 保留 `INCONCLUSIVE`，不能据此判断推流码是否有效。
 
-1. 将 OBS 的「服务器」和「推流码」分别填入两栏。确认系统能运行 FFmpeg 4+，需要支持 libx264、AAC 和 lavfi。
+1. 将 OBS 的「服务器」和「推流码」分别填入两栏。验证推流使用内置的 H.264 和 AAC 测试信号。
 2. 若 OBS 正在直播，请使用独立的已签名测试流。验证同一推流码前先停止 OBS，以免发生流名冲突或抢占直播。
 3. 点击「验证推流 · 3 秒」并确认。工具会重新检查链路，再推送测试画面和声音。请看 D 阶段结果。取消确认不会发布，快捷按钮也不会改变默认模式。
 
