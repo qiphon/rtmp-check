@@ -5,6 +5,7 @@ use url::Url;
 pub mod api;
 pub mod media;
 mod net;
+mod probes;
 type Code = &'static str;
 fn sec(n: u64) -> Duration {
     Duration::from_secs(n)
@@ -45,6 +46,7 @@ pub struct Options {
     pub server_api_url: Option<String>,
     pub lan_ip: Option<std::net::IpAddr>,
     pub probes: Value,
+    pub probe_node: probes::Nodes,
     #[serde(skip)]
     pub pin: Option<std::net::IpAddr>,
 }
@@ -81,6 +83,7 @@ impl Default for Options {
             server_api_url: None,
             lan_ip: None,
             probes: json!({}),
+            probe_node: Default::default(),
             pin: None,
         }
     }
@@ -265,7 +268,7 @@ impl Report {
         let a = v["failure_codes"].as_array_mut().unwrap();
         a.sort_by_key(|x| reg[x.as_str().unwrap()]["order"].as_u64().unwrap());
         let code = a.first().and_then(Value::as_str).unwrap_or("").to_owned();
-        let skipped: Vec<_> = v["checks"]
+        let mut skipped: Vec<_> = v["checks"]
             .as_array()
             .unwrap()
             .iter()
@@ -273,6 +276,11 @@ impl Report {
             .map(|x| x["stage"].clone())
             .collect();
         let complete = skipped.is_empty();
+        for name in ["server_agent", "subnet_probe", "public_probe"] {
+            if self.probes[name].is_null() {
+                skipped.push(json!(format!("B.{name}")))
+            }
+        }
         v["capability"]["skipped_checks"] = json!(skipped);
         let passed = v["checks"][3]["status"] == "PASS";
         let warned = v["warning_codes"] != json!([]);
@@ -319,7 +327,7 @@ async fn chain(r: &mut Report, o: &Options, rules: &media::Rules) -> Result<(), 
     let endpoint = format!("{}:{}", t.host, t.port);
     if o.probes["target"] == endpoint {
         for role in ["server_agent", "subnet_probe", "public_probe"] {
-            if !o.probes[role].is_null() {
+            if probes::valid(role, &o.probes[role]) {
                 r.probes[role] = o.probes[role].clone();
                 r.v["capability"]["roles"]
                     .as_array_mut()
@@ -344,7 +352,31 @@ async fn chain(r: &mut Report, o: &Options, rules: &media::Rules) -> Result<(), 
     if r.probes != json!({}) {
         r.ev(json!({"stage":"B","type":"comparison","observations":r.probes}))
     }
-    let result = net::run(r, &t, o).await;
+    let (mut result, remote) = tokio::join!(net::run(r, &t, o), probes::collect(&o.probe_node, &t));
+    for (role, data) in remote {
+        if let Some(value) = data {
+            r.probes[&role] = value.clone();
+            r.ev(json!({"stage":"B","type":"remote_probe","role":role,"observation":value}));
+            let roles = r.v["capability"]["roles"].as_array_mut().unwrap();
+            if !roles.contains(&json!(role)) {
+                roles.push(json!(role))
+            }
+        } else {
+            r.warn("PROBE_MISSING")
+        }
+    }
+    if let Err(
+        c @ ("CLOSED_UNVERIFIED" | "NETWORK_BLOCKED_UNVERIFIED" | "PORT_BLOCKED_BY_POLICY"),
+    ) = result
+    {
+        let filtered = r.v["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["type"] == "tcp_probe")
+            .all(|v| v["state"] == "FILTERED");
+        result = Err(net::refine(c, &r.probes, filtered));
+    }
     if matches!(o.mode.as_str(), "subnet_probe" | "public_probe") {
         let states: Vec<_> = r.v["evidence"]
             .as_array()
@@ -459,6 +491,14 @@ pub async fn diagnose(o: Options, rules: &media::Rules) -> Value {
         || o.push_duration > 60
         || o.push_duration == 0
         || o.global_timeout > 600
+        || [
+            o.dns_timeout,
+            o.tcp_timeout,
+            o.handshake_timeout,
+            o.push_timeout,
+        ]
+        .iter()
+        .any(|&v| v > 600)
     {
         drop(work);
         r.issue("UNKNOWN")
@@ -473,7 +513,14 @@ pub async fn diagnose(o: Options, rules: &media::Rules) -> Value {
                 r.issue(c)
             }
         }
-        Some(Err(c)) => r.issue(c),
+        Some(Err(c)) => {
+            if c == "INPUT_INVALID" {
+                r.check("E", "FAIL", Some(c), "无法读取业务输入源或调用 ffprobe");
+                r.v["failure_codes"].as_array_mut().unwrap().push(json!(c))
+            } else {
+                r.issue(c)
+            }
+        }
         None => {}
     }
     r.finish()

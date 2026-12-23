@@ -38,6 +38,7 @@ document.querySelector('form').onsubmit=async e=>{
   const controls=[...e.target.elements]
   controls.forEach(el=>el.disabled=true)
   $('save').disabled=true
+  $('save').textContent='导出 JSON ↓'
   $('proof').hidden=true
   $('notice').textContent=''
   $('status').parentElement.className=''

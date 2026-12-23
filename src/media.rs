@@ -149,7 +149,7 @@ pub(crate) async fn push(
     if exit != 0 || major.unwrap_or(0) < 4 {
         return Err("FFMPEG_NOT_FOUND");
     }
-    let duration = if o.test_url.is_some() || o.test_stream.is_some() {
+    let duration = if !o.allow_push_original && (o.test_url.is_some() || o.test_stream.is_some()) {
         o.push_duration
     } else {
         o.push_duration.min(3)

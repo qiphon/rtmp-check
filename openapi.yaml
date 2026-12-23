@@ -1,0 +1,95 @@
+openapi: 3.1.0
+info:
+  title: RTMP Check
+  version: 1.1.0
+servers:
+  - url: http://127.0.0.1:8787
+security:
+  - bearer: []
+paths:
+  /v1/diagnose:
+    post:
+      summary: 仅执行预检、TCP 和协议握手
+      description: 同一服务进程内保留的幂等键返回原任务。每分钟最多 6 次新任务，滚动 24 小时上限 100 次。
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 128 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [push_url]
+              properties:
+                push_url: { type: string, format: uri, pattern: '^rtmps?://' }
+                options:
+                  type: object
+                  additionalProperties: false
+                  properties:
+                    dry_run: { type: boolean, const: true }
+                    allow_push_original: { type: boolean, const: false }
+      responses:
+        '200': { $ref: '#/components/responses/Job' }
+        '400': { description: 地址或幂等键无效 }
+        '401': { description: 凭据无效 }
+        '403': { description: 未授权目标或真实推流 }
+        '413': { description: 请求超过 8192 字节 }
+        '415': { description: 必须为 JSON }
+        '422': { description: 请求结构错误 }
+        '429': { description: 超过频率或配额 }
+  /v1/diagnose/{id}:
+    get:
+      summary: 查询任务，建议每 2 秒轮询
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Job' }
+        '401': { description: 凭据无效 }
+        '404': { description: 任务不存在或已清理 }
+  /v1/rules:
+    get:
+      summary: 获取当前规则
+      responses:
+        '401': { description: 凭据无效 }
+        '200':
+          description: 生效中的推流规则
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schema_version, rules_version, rules]
+                properties:
+                  schema_version: { type: integer }
+                  rules_version: { type: string }
+                  rules: { type: array, items: { type: object } }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  responses:
+    Job:
+      description: SUCCESS 表示链路任务正常完成，是否实际推流以 result.overall 和 checks 为准
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [task_id, status, result]
+            properties:
+              task_id: { type: string }
+              status: { enum: [PENDING, RUNNING, SUCCESS, FAILED, EXPIRED] }
+              result:
+                type: [object, 'null']
+                required: [overall, checks, evidence, failure_code, warning_codes, capability]
+                properties:
+                  overall: { enum: [PASS, PASS_WITH_WARNINGS, FAIL, INCONCLUSIVE] }
+                  checks: { type: array, items: { type: object } }
+                  evidence: { type: array, items: { type: object } }
+                  capability: { type: object }
+                  failure_code: { type: [string, 'null'], description: 见 codes.json }
+                  warning_codes: { type: array, items: { type: string } }

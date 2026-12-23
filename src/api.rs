@@ -18,6 +18,8 @@ struct Job {
     report: Value,
 }
 struct Service {
+    role: String,
+    lan_ip: Option<std::net::IpAddr>,
     token: String,
     host: String,
     ip: Ipv4Addr,
@@ -103,6 +105,8 @@ async fn create(State(s): State<Shared>, h: HeaderMap, Json(body): Json<Body>) -
     }
     let o = Options {
         push_url: body.push_url,
+        mode: s.role.clone(),
+        lan_ip: s.lan_ip,
         dry_run: true,
         pin: Some(s.ip.into()),
         ..Default::default()
@@ -166,7 +170,17 @@ pub async fn serve(path: String) -> std::io::Result<()> {
             .ok()
     };
     let mut last = read();
+    let role = env("RTMP_ROLE").unwrap_or_else(|_| "client".into());
+    if !matches!(
+        role.as_str(),
+        "client" | "subnet_probe" | "public_probe" | "server_agent"
+    ) {
+        return Err(invalid());
+    }
+    let lan_ip = env("RTMP_LAN_IP").ok().and_then(|s| s.parse().ok());
     let s = Arc::new(Service {
+        role,
+        lan_ip,
         token: format!("Bearer {token}"),
         host: env("RTMP_HOST")?,
         ip,
@@ -225,4 +239,71 @@ fn denied() {
     ] {
         assert!(!public(ip.parse().unwrap()))
     }
+}
+
+#[tokio::test]
+async fn boundary_and_idempotency() {
+    let state = Arc::new(Service {
+        role: "client".into(),
+        lan_ip: None,
+        token: "Bearer test".into(),
+        host: "127.0.0.1".into(),
+        ip: Ipv4Addr::new(8, 8, 8, 8),
+        jobs: Mutex::new(vec![]),
+        rules: Mutex::new(Arc::new(builtin())),
+        ttl: 60,
+    });
+    let submit = |headers: HeaderMap, url: &str| {
+        create(
+            State(state.clone()),
+            headers,
+            Json(Body {
+                push_url: url.into(),
+                options: Flags::default(),
+            }),
+        )
+    };
+    let mut h = HeaderMap::new();
+    let url = "rtmp://127.0.0.1/live/test?sign=hidden";
+    assert_eq!(
+        submit(h.clone(), url).await.unwrap_err(),
+        Status::UNAUTHORIZED
+    );
+    h.insert("authorization", "Bearer test".parse().unwrap());
+    assert_eq!(
+        submit(h.clone(), url).await.unwrap_err(),
+        Status::BAD_REQUEST
+    );
+    h.insert("idempotency-key", "first".parse().unwrap());
+    assert_eq!(
+        submit(h.clone(), "rtmp://unapproved/live/s")
+            .await
+            .unwrap_err(),
+        Status::FORBIDDEN
+    );
+    assert_eq!(
+        submit(h.clone(), "rtmp://127.0.0.1:9999/live/s")
+            .await
+            .unwrap_err(),
+        Status::FORBIDDEN
+    );
+    let id = submit(h.clone(), url).await.unwrap().0["task_id"].clone();
+    assert_eq!(submit(h.clone(), url).await.unwrap().0["task_id"], id);
+    for i in 1..6 {
+        h.insert("idempotency-key", i.to_string().parse().unwrap());
+        assert!(submit(h.clone(), url).await.is_ok());
+    }
+    h.insert("idempotency-key", "limit".parse().unwrap());
+    assert_eq!(submit(h, url).await.unwrap_err(), Status::TOO_MANY_REQUESTS);
+    let r = diagnose(
+        Options {
+            push_url: url.into(),
+            pin: Some(state.ip.into()),
+            ..Default::default()
+        },
+        &builtin(),
+    )
+    .await;
+    assert_eq!(r["failure_code"], "TARGET_DENIED");
+    assert!(!r.to_string().contains("hidden"));
 }

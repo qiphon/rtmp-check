@@ -171,7 +171,7 @@ pub async fn run(r: &mut Report, t: &Target, o: &Options) -> Result<(), Code> {
                 r.ev(e)
             }
         }
-        return Err(refine(code, &r.probes, all("FILTERED")));
+        return Err(code);
     }
     if open.len() < ips.len() {
         r.warn("PARTIAL_REACHABILITY")
@@ -221,7 +221,7 @@ pub fn refine(base: Code, p: &Value, filtered: bool) -> Code {
 }
 
 #[cfg(target_os = "linux")]
-fn listener(port: u16) -> Option<&'static str> {
+async fn listener(port: u16) -> Option<&'static str> {
     let mut state = "none";
     for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
         for line in std::fs::read_to_string(path).ok()?.lines().skip(1) {
@@ -250,8 +250,52 @@ fn listener(port: u16) -> Option<&'static str> {
     }
     Some(state)
 }
-#[cfg(not(target_os = "linux"))]
-fn listener(_: u16) -> Option<&'static str> {
+#[cfg(any(target_os = "windows", target_os = "macos"))]
+async fn listener(port: u16) -> Option<&'static str> {
+    #[cfg(target_os="windows")]
+ let (program,args)=("powershell.exe",vec!["-NoProfile".to_owned(),"-NonInteractive".into(),"-Command".into(),format!("Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -eq {port} | Select-Object -ExpandProperty LocalAddress")]);
+    #[cfg(target_os = "macos")]
+    let (program, args) = (
+        "/usr/sbin/netstat",
+        vec!["-an".to_string(), "-p".into(), "tcp".into()],
+    );
+    let output = timeout(
+        sec(3),
+        tokio::process::Command::new(program)
+            .args(args)
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let mut state = "none";
+    for line in std::str::from_utf8(&output.stdout).ok()?.lines() {
+        #[cfg(target_os = "windows")]
+        let host = line.trim();
+        #[cfg(target_os = "macos")]
+        let host = {
+            if !line.contains("LISTEN") {
+                continue;
+            }
+            let (addr, p) = line.split_whitespace().nth(3)?.rsplit_once('.')?;
+            if p.parse::<u16>().ok()? != port {
+                continue;
+            }
+            addr
+        };
+        if host == "*" || !host.parse::<IpAddr>().ok()?.is_loopback() {
+            return Some("bound");
+        }
+        state = "loopback"
+    }
+    Some(state)
+}
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+async fn listener(_: u16) -> Option<&'static str> {
     None
 }
 pub async fn local(port: u16, lan: IpAddr) -> Value {
@@ -259,5 +303,5 @@ pub async fn local(port: u16, lan: IpAddr) -> Value {
         tcp(SocketAddr::from(([127, 0, 0, 1], port)), 5),
         tcp(SocketAddr::new(lan, port), 5)
     );
-    json!({"listener":listener(port),"loopback":a["state"],"lan":b["state"],"tests":[a,b]})
+    json!({"listener":listener(port).await,"loopback":a["state"],"lan":b["state"],"tests":[a,b]})
 }

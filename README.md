@@ -1,0 +1,60 @@
+# RTMP Check
+
+Tauri 2 中文桌面诊断工具。桌面、命令行和受限 HTTP 服务共享 Rust 引擎。面向自有或已授权的推流入口。
+
+## 运行
+
+在 [Actions](https://github.com/qiphon/rtmp-check/actions/workflows/build.yml) 下载对应系统的构建产物。解压后运行 rtmp-check 打开桌面端，rtmp-diag 用于终端。产物是未签名的可执行文件。真实推流需要 PATH 中有 FFmpeg 4+（lavfi、libx264、AAC），媒体校验需要 ffprobe。macOS 从 Finder 启动时可能没有继承终端 PATH。
+
+源码编译用最新稳定版 Rust。Linux 桌面需要 WebKitGTK 4.1、GTK3 和相关开发包，Windows 需要 MSVC 和 WebView2。构建命令见 [.github/workflows/build.yml](.github/workflows/build.yml)。
+
+```sh
+cargo run --locked --features custom-protocol --bin rtmp-check
+cargo build --locked --release --bin rtmp-diag
+cargo test --locked
+cargo build --locked --bin rtmp-diag
+python3 tests/loopback.py
+```
+
+桌面默认只执行 A 地址预检、B DNS 与 TCP、C 协议握手。填入本地文件绝对路径后额外运行 E。选择独立测试流会切换整条诊断链路至该签名地址。原流模式需确认，最多推送 3 秒。导出按钮写入系统下载目录。
+
+## 命令行
+
+```sh
+rtmp-diag check --dry-run --json out.json "$PUSH_URL"
+rtmp-diag check --no-push --input ./source.mp4 --input-type file "$PUSH_URL"
+rtmp-diag check --test-url "$SIGNED_TEST_URL" "$PUSH_URL"
+rtmp-diag check --allow-push-original "$PUSH_URL"
+rtmp-diag rules list
+rtmp-diag rules reload --rules rules.json
+rtmp-diag rules rollback --rules rules.json
+```
+
+默认不改流名、不发布。--test-stream 仅替换末段，调用方需保证签名匹配。非交互发布必须额外指定 --yes。测试信号为 640×360、25 fps、H.264 和 AAC，业务输入文件只用于本地检查。真实推流可能触发录制、计费、转码、状态变化和告警，测试流由服务端按既定策略回收。FFmpeg 无法完全复现业务 SDK。签名可能在本机进程参数中可见，使用短期独立测试凭据。报告隐藏查询串，保留流名和 IP，分享前检查路径是否含密钥。
+
+--json - 输出 JSON 至标准输出。退出码 0 表示 PASS 或 PASS_WITH_WARNINGS，1 表示 FAIL 或 INCONCLUSIVE，2 指工具或参数错误。未执行发布且前序无致命错误时返回 INCONCLUSIVE。故障码、建议与排序见 [codes.json](codes.json)。为防止签名外泄，仅保留日志中的数值进度、退出码和规则结果。
+
+--config 接受 JSON 对象，字段见 [Options](src/lib.rs)。同名命令行参数把下划线替换成短横线。例如 --global-timeout 40、--dns-timeout 2、--max-ips 4。max_width、max_height、max_bitrate 默认不限，单位分别为像素、像素、每流 bit/s。auth_profile 可用 auto、tencent 或指定所需参数名。tx_time_format 支持 auto、hex、decimal、iso8601。依据本机时钟预检，默认容忍 300 秒。强制 TLS 证书验证。规则重新加载会校验正则和优先级，服务每两秒检查变更，优先读取 .active 文件，校验失败保留内存版本。桌面使用编译时内置规则。
+
+## 对照诊断
+
+```sh
+rtmp-diag check --mode server --lan-ip "$LAN_IP" --dry-run --json server.json "$PUSH_URL"
+rtmp-diag check --mode subnet_probe --dry-run --json subnet.json "$PUSH_URL"
+rtmp-diag check --mode public_probe --dry-run --json public.json "$PUSH_URL"
+rtmp-diag check --fill-probe-result server.json --fill-probe-result subnet.json --fill-probe-result public.json "$PUSH_URL"
+```
+
+在各自机器分别运行前三条。仅回填同一目标、同一故障时段的可信报告，工具匹配主机和端口，不验证文件来源。可参考报告中的 commands、probe_template 手动填入监听状态 none、loopback 或 bound 及各视角 TCP 状态。客户端单点拒绝连接仅报告 CLOSED_UNVERIFIED。阶段 F 需 server 模式配置 server_api_url 和环境变量 RTMP_SERVER_TOKEN。接口使用 HTTPS GET、Bearer 鉴权及 stream 参数，预期 JSON 含布尔 active、整数 concurrency、整数 reject_code，响应带 Content-Length，最多 64 KiB。
+
+## 受限 HTTP 服务与自动探针
+
+设置 RTMP_TOKEN（至少 32 字符）、RTMP_HOST 和 RTMP_IPV4（单个授权公网 IPv4）后执行 rtmp-diag serve。仅绑定 127.0.0.1:8787。远程使用需由管理员配置 HTTPS 反向代理并限制访问。接口见 [openapi.yaml](openapi.yaml)。仅允许 1935、443，DNS 全部结果必须匹配固定地址。远程调用只开放 dry-run，不允许读取本地文件或启动 FFmpeg。任务、幂等键和配额在内存中，重启清空。RTMP_TTL 单位秒，默认保留 24 小时。审计输出至标准错误。
+
+部署探针时额外设置 RTMP_ROLE 为 subnet_probe、public_probe 或 server_agent。服务端还需 RTMP_LAN_IP。调用端 --config 中配置以下字段，并分别设置 RTMP_SUBNET_PROBE_TOKEN、RTMP_PUBLIC_PROBE_TOKEN、RTMP_SERVER_AGENT_TOKEN。只向节点发送目标主机、端口、协议和占位路径。节点需信任且具备对应网络视角。
+
+```json
+{"probe_node":{"subnet_probe":"https://subnet.example.org","public_probe":"https://public.example.org","server_agent":"https://agent.example.org"}}
+```
+
+不具备固定公网地址的内网入口可使用手动 JSON 回填。网络对照结果是排查依据，仍需结合防火墙、负载均衡和服务日志确认实际拦截点。
