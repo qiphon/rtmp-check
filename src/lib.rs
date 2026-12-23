@@ -6,6 +6,8 @@ pub mod api;
 pub mod media;
 mod net;
 mod probes;
+mod resolver;
+mod route;
 type Code = &'static str;
 fn sec(n: u64) -> Duration {
     Duration::from_secs(n)
@@ -17,6 +19,14 @@ fn now() -> String {
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
     pub push_url: String,
+    pub trace: String,
+    pub mtr: bool,
+    pub rdns: bool,
+    pub online_geo: bool,
+    pub mmdb: Option<String>,
+    pub resolver: Option<String>,
+    pub nexttrace_path: String,
+    pub trace_index: usize,
     pub mode: String,
     pub input: Option<String>,
     pub input_type: String,
@@ -54,6 +64,14 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             push_url: String::new(),
+            trace: String::new(),
+            mtr: false,
+            rdns: false,
+            online_geo: false,
+            mmdb: None,
+            resolver: None,
+            nexttrace_path: "nexttrace".into(),
+            trace_index: 1,
             mode: "client".into(),
             input: None,
             input_type: "file".into(),

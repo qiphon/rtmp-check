@@ -16,7 +16,7 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
     let command = args.next().unwrap_or_default();
     if !matches!(command.as_str(), "rules" | "check" | "serve") {
-        println!("rtmp-diag check URL [--dry-run | --no-push | --test-url URL | --test-stream NAME | --allow-push-original] [--yes] [--input FILE] [--json PATH|-] [--config FILE]\nrtmp-diag rules list|reload|rollback [--rules FILE]\nrtmp-diag serve");
+        println!("rtmp-diag check URL [--dry-run | --no-push | --test-url URL | --test-stream NAME | --allow-push-original] [--yes] [--input FILE] [--json PATH|-] [--config FILE] [--trace icmp|tcp|udp] [--mtr] [--trace-index N] [--resolver IP|https://...] [--rdns] [--online-geo | --mmdb FILE]\nrtmp-diag rules list|reload|rollback [--rules FILE]\nrtmp-diag serve");
         return Ok(2);
     }
     let mut data = json!({});
@@ -51,9 +51,15 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
             s if s.starts_with("--") => {
                 let key = s[2..].replace('-', "_");
                 data[&key] = match key.as_str() {
-                    "yes" | "dry_run" | "no_push" | "allow_push_original" => json!(true),
-                    "global_timeout" | "dns_timeout" | "tcp_timeout" | "max_ips"
-                    | "handshake_timeout" | "push_duration" | "push_timeout"
+                    "mtr"
+                    | "rdns"
+                    | "online_geo"
+                    | "yes"
+                    | "dry_run"
+                    | "no_push"
+                    | "allow_push_original" => json!(true),
+                    "trace_index" | "global_timeout" | "dns_timeout" | "tcp_timeout"
+                    | "max_ips" | "handshake_timeout" | "push_duration" | "push_timeout"
                     | "clock_skew_seconds" | "max_log_bytes" | "max_width" | "max_height"
                     | "max_bitrate" => json!(args.next().ok_or("需要数值")?.parse::<u64>()?),
                     _ => json!(args.next().ok_or("缺少选项值")?),
@@ -99,6 +105,15 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
         .extend(data.as_object().unwrap().clone());
     config["yes"] = json!(data["yes"] == true);
     let mut o: Options = serde_json::from_value(config).map_err(|_| "配置或参数错误")?;
+    if o.mtr && o.trace.is_empty() {
+        o.trace = "icmp".into()
+    }
+    if !matches!(o.trace.as_str(), "" | "tcp" | "udp" | "icmp")
+        || o.trace_index == 0
+        || o.mmdb.is_some() && o.online_geo
+    {
+        return Err("追踪参数无效".into());
+    }
     if o.mode == "server" {
         o.mode = "server_agent".into()
     }
@@ -134,7 +149,35 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
             println!("{} {} {}", e["stage"], e["status"], e["detail"])
         }
         for e in r["evidence"].as_array().unwrap() {
-            println!("{e}")
+            if e["type"] == "route" {
+                println!(
+                    "{} {} {}  {}",
+                    e["engine"], e["protocol"], e["target"], e["detail"]
+                );
+                println!("TTL  地址  丢包%  收/发  平均(ms)  最快  最慢  标准差");
+                for h in e["hops"].as_array().unwrap() {
+                    let num = |k: &str| {
+                        h[k].as_f64()
+                            .map(|v| format!("{v:.1}"))
+                            .unwrap_or("—".into())
+                    };
+                    println!(
+                        "{} {} {} {}/{} {} {} {} {} {}",
+                        h["ttl"],
+                        h["addresses"],
+                        num("loss_pct"),
+                        h["received"],
+                        h["sent"],
+                        num("avg_ms"),
+                        num("min_ms"),
+                        num("max_ms"),
+                        num("stddev_ms"),
+                        h["nodes"]
+                    );
+                }
+            } else {
+                println!("{e}")
+            }
         }
         println!(
             "告警 {}\n{}\n{}",

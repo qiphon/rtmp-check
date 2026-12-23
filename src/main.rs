@@ -1,5 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 use rtmp_check::{builtin, diagnose, Options};
+#[derive(serde::Deserialize)]
+struct NetworkSettings {
+    trace: String,
+    mtr: bool,
+    rdns: bool,
+    online_geo: bool,
+    mmdb: Option<String>,
+    resolver: Option<String>,
+    trace_index: usize,
+}
 #[tauri::command]
 async fn check(
     url: String,
@@ -7,8 +17,16 @@ async fn check(
     input: Option<String>,
     original: bool,
     confirmed: bool,
+    network: NetworkSettings,
 ) -> serde_json::Value {
     let options = Options {
+        trace: network.trace,
+        mtr: network.mtr,
+        rdns: network.rdns,
+        online_geo: network.online_geo,
+        mmdb: network.mmdb,
+        resolver: network.resolver,
+        trace_index: network.trace_index,
         push_url: url,
         test_url: test,
         input,

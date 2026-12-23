@@ -58,3 +58,22 @@ rtmp-diag check --fill-probe-result server.json --fill-probe-result subnet.json 
 ```
 
 不具备固定公网地址的内网入口可使用手动 JSON 回填。网络对照结果是排查依据，仍需结合防火墙、负载均衡和服务日志确认实际拦截点。
+
+## 路由追踪与 MTR
+
+参考 [OpenTrace](https://github.com/Archeb/opentrace) 的工作方式，在 Rust 中独立实现适配器，调用外部 [NextTrace](https://github.com/nxtrace/NTrace-core/releases) 的 MTR RAW 接口。仓库和构建产物不包含这两个项目的源码或二进制。
+
+1. 将 NextTrace 完整版放入 PATH，CLI 也可以用 --nexttrace-path 指定可信程序的绝对路径。按对应系统文档配置探测权限，Windows 使用 TCP 或 UDP 需要 Npcap。
+2. 在桌面「网络检测」选择 ICMP、TCP 或 UDP，或使用以下命令。TCP 和 UDP 使用推流地址的端口。默认不启动追踪，不会通过 HTTP API 开放该功能。
+3. 勾选 MTR 后每跳最多采样 5 次，关闭 MTR 时使用单轮采样。最多 30 跳，追踪 13 秒后停止并保留已收到的结果。界面和 JSON 显示各跳响应地址、收发数、未应答比例、往返耗时及标准差。负载均衡时统计按跳数合并，保留全部响应地址。中间节点限速或不回包不代表实际转发丢包。
+
+```sh
+rtmp-diag check --dry-run --trace tcp --mtr "$PUSH_URL"
+rtmp-diag check --dry-run --trace icmp --trace-index 2 --rdns "$PUSH_URL"
+rtmp-diag check --dry-run --trace udp --mmdb ./ipinfoLocal.mmdb "$PUSH_URL"
+rtmp-diag check --no-push --resolver https://dns.example.org/dns-query "$PUSH_URL"
+```
+
+自定义解析器可填 DNS IP（UDP 53）或 HTTPS DoH 地址（RFC 8484 POST）。查询 A 和 AAAA，按结果去重。--trace-index 从 1 开始，选择 DNS 列表中的一个节点；普通 TCP 和握手仍按 max_ips 并行检测。FFmpeg 独立使用系统解析。自定义 DNS 会向所选服务器发送域名。NextTrace 接收数值 IP，不接收推流 URL。默认禁用反向解析和在线归属查询。--rdns 查询 PTR，--online-geo 会向外部服务发送节点 IP，也可用 --mmdb 选择本地 IPInfo 数据库。
+
+NextTrace 缺失或无有效输出时，Linux 尝试系统 traceroute，Windows 仅 ICMP 可降级为 tracert（固定每跳 3 次，低于 1 ms 以 0.5 ms 估算）。系统工具不提供归属信息或周期性 MTR，降级时使用一次多样本探测。工具不可用或部分超时将标记在 evidence 的 route 项，不改变 RTMP 结论。

@@ -10,7 +10,10 @@ with sync_playwright() as p:
     window.__TAURI__={core:{invoke: async (name,args)=>{
       window.calls.push({name,args})
       return {checks:[],overall:"INCONCLUSIVE",confidence:"low",warning_codes:[],
-      suggestion:"mock",side_effects_notice:"mock"}
+      suggestion:"mock",side_effects_notice:"mock",
+      evidence:args.network.trace?[{type:"route",engine:"NextTrace",protocol:"tcp",target:"127.0.0.1:1935",
+      detail:"loopback",hops:[{ttl:1,addresses:["127.0.0.1"],nodes:{"127.0.0.1":{ptr:"<test>"}},
+      received:4,sent:5,loss_pct:20,avg_ms:1,min_ms:0.5,max_ms:2,stddev_ms:0.3}]}]:[]}
     }}}""")
     page.goto(Path("ui/index.html").resolve().as_uri())
     assert page.locator("#stages>div").count()==6, errors
@@ -29,6 +32,16 @@ with sync_playwright() as p:
     assert page.evaluate("calls[1].args.confirmed && calls[1].args.original")
     page.click("#save")
     assert page.evaluate("calls[2].name")=="export_report"
+    assert not page.is_visible("#path")
+    page.select_option("#mode","safe")
+    page.click("#network summary")
+    page.select_option("#trace","tcp")
+    page.check("#mtr")
+    page.click("#run")
+    page.wait_for_selector("#hops tr")
+    assert page.evaluate("calls[3].args.network.mtr")
+    assert "20.0%" in page.inner_text("#hops")
+    assert "<test>" in page.inner_text("#hops")
     page.select_option("#mode","test")
     assert page.is_visible("#test")
     for w in [720,1060]:

@@ -7,11 +7,28 @@
 <div class="row"><label for="url">推流地址</label><select id="mode" aria-label="检测范围"><option value="safe">仅检查链路</option><option value="test">独立测试流</option><option value="original">原流推送 · 3 秒</option></select></div>
 <div class="row"><input id="url" type="password" required autocomplete="off" placeholder="rtmps://host/live/stream?sign=…" spellcheck="false"><button id="run">开始诊断 →</button></div>
 <input id="test" type="password" placeholder="完整的独立测试地址（含签名），所有阶段将检查该地址" hidden>
+<details id="network"><summary>网络检测 · 路由追踪、MTR 与 DNS</summary>
+<div class="settings">
+<label>追踪协议<select id="trace"><option value="">关闭</option><option value="icmp">ICMP</option><option value="tcp">TCP · 推流端口</option><option value="udp">UDP · 推流端口</option></select></label>
+<label>目标地址<select id="index"><option value="1">DNS 第 1 项</option><option value="2">DNS 第 2 项</option><option value="3">DNS 第 3 项</option><option value="4">DNS 第 4 项</option></select></label>
+<label>节点归属<select id="geo"><option value="off">不查询</option><option value="local">本地 IPInfo MMDB</option><option value="online">在线查询 · 共享节点 IP</option></select></label>
+</div>
+<div class="row switches"><label><input type="checkbox" id="mtr">MTR 多轮采样</label><label><input type="checkbox" id="rdns">反向 DNS</label></div>
+<input id="mmdb" hidden placeholder="本地 IPInfo .mmdb 文件路径">
+<input id="resolver" aria-label="自定义 DNS" placeholder="系统 DNS · 可填 DNS 服务器 IP 或 HTTPS DoH 地址">
+<p>追踪需 NextTrace，缺失时尝试系统工具。自定义 DNS 只用于诊断解析，FFmpeg 使用系统 DNS。</p>
+</details>
 <details><summary>业务媒体校验 · 可选</summary><input id="input" placeholder="本地媒体文件绝对路径，仅供 ffprobe 读取"></details>
 </form>
 <section>
 <div class="row"><h2>诊断报告</h2><button type="button" id="save" disabled>导出 JSON ↓</button></div>
 <article><b id="status">等待诊断</b><p id="advice">默认检查地址、网络和协议握手，不发送音视频。完整推流验证需要选择测试流。</p></article>
+<div id="path" hidden>
+<div class="row"><h3>路由追踪</h3><small id="engine"></small></div>
+<p id="pathSummary"></p>
+<div class="scroll"><table><thead><tr><th>跳</th><th>节点 / 归属</th><th>收 / 发</th><th>丢包</th><th>平均 ms</th><th>最快</th><th>最慢</th><th>标准差</th></tr></thead><tbody id="hops"></tbody></table></div>
+<p>中间节点可能限制应答，请结合终点和推流握手判断。</p>
+</div>
 <div id="stages"></div>
 <details id="proof" hidden><summary>查看脱敏证据与完整报告</summary><pre></pre></details>
 <footer id="notice"></footer>

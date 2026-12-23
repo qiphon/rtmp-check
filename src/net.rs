@@ -7,7 +7,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{lookup_host, TcpStream},
+    net::TcpStream,
 };
 use tokio_rustls::{
     rustls::{self, pki_types::ServerName, ClientConfig, RootCertStore},
@@ -118,11 +118,7 @@ async fn control(addr: SocketAddr, host: &str) -> Value {
 pub async fn run(r: &mut Report, t: &Target, o: &Options) -> Result<(), Code> {
     let start = Instant::now();
     let mut ips = vec![];
-    for a in timeout(sec(o.dns_timeout), lookup_host((t.host.as_str(), t.port)))
-        .await
-        .map_err(|_| "DNS_TIMEOUT")?
-        .map_err(|_| "DNS_RESOLVE_FAILED")?
-    {
+    for a in resolver::resolve(t, o).await? {
         if !ips.contains(&a) {
             ips.push(a)
         }
@@ -135,8 +131,24 @@ pub async fn run(r: &mut Report, t: &Target, o: &Options) -> Result<(), Code> {
             return Err("TARGET_DENIED");
         }
     }
-    r.ev(json!({"stage":"B","type":"dns","addresses":ips,"truncated":ips.len()>o.max_ips,"ms":start.elapsed().as_millis()}));
+    r.ev(json!({"stage":"B","type":"dns","resolver":if t.host.parse::<IpAddr>().is_ok(){"literal"}else if o.resolver.as_ref().is_some_and(|s|s.starts_with("https://")){"DoH"}else if o.resolver.is_some(){"UDP"}else{"system"},"addresses":ips,"truncated":ips.len()>o.max_ips,"ms":start.elapsed().as_millis()}));
     ips.truncate(o.max_ips);
+    if o.pin.is_none() && matches!(o.trace.as_str(), "tcp" | "icmp" | "udp") {
+        if let Some(&ip) = ips.get(o.trace_index.wrapping_sub(1)) {
+            let (result, ev) = tokio::join!(test_addresses(r, t, o, &ips), route::run(ip, o));
+            r.ev(ev);
+            return result;
+        }
+        r.ev(json!({"stage":"B","type":"route","status":"UNAVAILABLE","detail":"所选地址序号超出已探测范围","hops":[]}));
+    }
+    test_addresses(r, t, o, &ips).await
+}
+async fn test_addresses(
+    r: &mut Report,
+    t: &Target,
+    o: &Options,
+    ips: &[SocketAddr],
+) -> Result<(), Code> {
     let results = join_all(ips.iter().map(|a| tcp(*a, o.tcp_timeout))).await;
     let mut open = vec![];
     for (a, e) in ips.iter().zip(&results) {
