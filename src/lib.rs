@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 use tokio::time::{timeout, Duration};
 use url::Url;
 pub mod api;
+pub mod logbook;
 pub mod media;
 mod net;
 mod probes;
@@ -246,6 +247,9 @@ impl Report {
         self.v["evidence"].as_array_mut().unwrap().push(e)
     }
     fn check(&mut self, s: &str, status: &str, c: Option<Code>, d: impl Into<String>) {
+        if status != "SKIP" {
+            logbook::stage(s, status, c)
+        }
         let i = STAGES.iter().position(|x| *x == s).unwrap_or(0);
         self.v["checks"][i] = json!({"stage":s,"name":(["precheck","network","handshake","push","media","server"][i]),"status":status,"code":c,"detail":d.into()})
     }
@@ -259,6 +263,7 @@ impl Report {
         }
     }
     fn issue(&mut self, c: Code) {
+        logbook::event(c, None);
         let reg = registry();
         let item = &reg[c];
         if item["severity"] == "warning" {
@@ -344,6 +349,7 @@ impl Report {
     }
 }
 async fn chain(r: &mut Report, o: &Options, rules: &media::Rules) -> Result<(), Code> {
+    logbook::event("PRECHECK", None);
     let t = target(o)?;
     r.v["push_url"] = json!(t.masked);
     r.v["stream_name"] = json!(t.stream);
@@ -376,6 +382,7 @@ async fn chain(r: &mut Report, o: &Options, rules: &media::Rules) -> Result<(), 
     if r.probes != json!({}) {
         r.ev(json!({"stage":"B","type":"comparison","observations":r.probes}))
     }
+    logbook::event("NETWORK_START", None);
     let (mut result, remote) = tokio::join!(net::run(r, &t, o), probes::collect(&o.probe_node, &t));
     for (role, data) in remote {
         if let Some(value) = data {
@@ -419,6 +426,7 @@ async fn chain(r: &mut Report, o: &Options, rules: &media::Rules) -> Result<(), 
     r.v["probe_result"] = r.probes.clone();
     result?;
     if o.wants_push() && o.yes {
+        logbook::event("PUSH_START", None);
         if let Err(c) = media::push(r, &t, o, rules).await {
             r.issue(c);
             if c == "UNKNOWN" {

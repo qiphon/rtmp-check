@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as server:
     server.settimeout(5)
     server.listen()
     url = f"rtmps://127.0.0.1:{server.getsockname()[1]}/live/test"
-    with subprocess.Popen(["target/debug/rtmp-diag", "check", "--dry-run", "--json", "-", url],
+    with subprocess.Popen(["target/debug/rtmp-check", "check", "--dry-run", "--json", "-", url],
                           stdout=subprocess.PIPE) as cli:
         server.accept()[0].close()
         try:

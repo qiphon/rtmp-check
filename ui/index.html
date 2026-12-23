@@ -5,7 +5,7 @@
 <main>
 <form>
 <div class="row"><label for="url">推流地址</label><select id="mode" aria-label="检测范围"><option value="safe">仅检查链路</option><option value="test">独立测试流</option><option value="original">原流推送 · 3 秒</option></select></div>
-<div class="row"><input id="url" type="password" required autocomplete="off" placeholder="rtmps://host/live/stream?sign=…" spellcheck="false"><button id="run">开始诊断 →</button></div>
+<div class="row"><input autofocus id="url" type="password" required autocomplete="off" placeholder="rtmps://host/live/stream?sign=…" spellcheck="false"><button id="run">开始诊断 →</button></div>
 <input id="test" type="password" placeholder="完整的独立测试地址（含签名），所有阶段将检查该地址" hidden>
 <details id="network"><summary>网络检测 · 路由追踪、MTR 与 DNS</summary>
 <div class="settings">
@@ -32,6 +32,10 @@
 <div id="stages"></div>
 <details id="proof" hidden><summary>查看脱敏证据与完整报告</summary><pre></pre></details>
 <footer id="notice"></footer>
+<details id="logPanel"><summary>查看错误日志</summary>
+<p>仅记录本机运行状态和错误代码。分享日志前请检查目录中的用户名。</p>
+<button type="button" id="refreshLogs">刷新日志</button>
+<pre id="logText"></pre></details>
 </section></main>
 <dialog><h2>确认真实推流</h2><p id="risk"></p><div class="row"><button id="cancel">取消</button><button id="confirm">确认推流</button></div></dialog>
 <script src="app.js"></script></html>

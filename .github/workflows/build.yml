@@ -18,7 +18,7 @@ jobs:
           prefix-key: cli-tests
       - run: cargo test --locked
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg traceroute
-      - run: cargo build --locked --bin rtmp-diag && python3 tests/loopback.py
+      - run: cargo build --locked --bin rtmp-check && python3 tests/loopback.py
       - run: python3 tests/certificate.py
       - name: Check local fallback and NextTrace MTR on loopback
         env:
@@ -50,18 +50,21 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev xvfb xdotool xauth dbus-x11
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked --release --features custom-protocol --bins
+      - run: cargo build --locked --release --features custom-protocol --bin rtmp-check
+      - name: Smoke test the packaged executable
+        run: python tests/single_binary.py release
+      - name: Repeat checks in the native Linux desktop window
+        if: runner.os == 'Linux'
+        run: xvfb-run -a dbus-run-session -- bash tests/desktop.sh
       - uses: actions/upload-artifact@v4
         with:
           if-no-files-found: error
           name: rtmp-check-${{ matrix.os }}
           path: |
             target/release/rtmp-check
-            target/release/rtmp-diag
             target/release/rtmp-check.exe
-            target/release/rtmp-diag.exe
 
   release:
     name: Publish Release assets
@@ -85,16 +88,16 @@ jobs:
           mkdir assets
           linux=downloads/rtmp-check-ubuntu-24.04
           windows=downloads/rtmp-check-windows-latest
-          for app in rtmp-check rtmp-diag; do
-            test -s "$linux/$app"
-            test -s "$windows/$app.exe"
-            chmod 755 "$linux/$app"
-            chmod 644 "$windows/$app.exe"
-            touch -d '2000-01-01 UTC' "$windows/$app.exe"
-          done
-          tar --owner=0 --group=0 --mtime=@0 -C "$linux" -cf - rtmp-check rtmp-diag |
+          test -s "$linux/rtmp-check"
+          test -s "$windows/rtmp-check.exe"
+          chmod 755 "$linux/rtmp-check"
+          chmod 644 "$windows/rtmp-check.exe"
+          touch -d '2000-01-01 UTC' "$windows/rtmp-check.exe"
+          tar --owner=0 --group=0 --mtime=@0 -C "$linux" -cf - rtmp-check |
             gzip -n > assets/rtmp-check-linux-x86_64.tar.gz
-          zip -Xj assets/rtmp-check-windows-x86_64.zip "$windows/rtmp-check.exe" "$windows/rtmp-diag.exe"
+          zip -Xj assets/rtmp-check-windows-x86_64.zip "$windows/rtmp-check.exe"
+          test "$(tar tzf assets/rtmp-check-linux-x86_64.tar.gz)" = rtmp-check
+          test "$(unzip -Z1 assets/rtmp-check-windows-x86_64.zip)" = rtmp-check.exe
           cd assets
           sha256sum *.tar.gz *.zip > SHA256SUMS
       - name: Upload, verify and publish
@@ -120,7 +123,7 @@ jobs:
           fi
           if ! gh release view "$tag" --json id >/dev/null 2>&1; then
             gh release create "$tag" "${flags[@]}" --draft --title "RTMP Check $tag" \
-              --notes "Linux and Windows x86_64 portable desktop + CLI. FFmpeg, ffprobe and NextTrace are external dependencies. Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+              --notes "Linux and Windows x86_64 single executable per platform. Launch directly for GUI or pass check, rules or serve for CLI. FFmpeg, ffprobe and NextTrace are external dependencies. Build: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           fi
           if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft)" == true ]]; then
             gh release upload "$tag" assets/* --clobber

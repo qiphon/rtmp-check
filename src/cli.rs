@@ -4,7 +4,7 @@ use std::{
     env, fs,
     io::{self, IsTerminal},
 };
-fn main() {
+pub fn main() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let code = runtime.block_on(run()).unwrap_or_else(|e| {
         eprintln!("{e}");
@@ -16,7 +16,7 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
     let command = args.next().unwrap_or_default();
     if !matches!(command.as_str(), "rules" | "check" | "serve") {
-        println!("rtmp-diag check URL [--dry-run | --no-push | --test-url URL | --test-stream NAME | --allow-push-original] [--yes] [--input FILE] [--json PATH|-] [--config FILE] [--trace icmp|tcp|udp] [--mtr] [--trace-index N] [--resolver IP|https://...] [--rdns] [--online-geo | --mmdb FILE]\nrtmp-diag rules list|reload|rollback [--rules FILE]\nrtmp-diag serve");
+        println!("rtmp-check check URL [--dry-run | --no-push | --test-url URL | --test-stream NAME | --allow-push-original] [--yes] [--input FILE] [--json PATH|-] [--config FILE] [--trace icmp|tcp|udp] [--mtr] [--trace-index N] [--resolver IP|https://...] [--rdns] [--online-geo | --mmdb FILE]\nrtmp-check rules list|reload|rollback [--rules FILE]\nrtmp-check serve");
         return Ok(2);
     }
     let mut data = json!({});

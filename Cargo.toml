@@ -7,12 +7,6 @@ default-run="rtmp-check"
 [[bin]]
 name="rtmp-check"
 path="src/main.rs"
-required-features=["desktop"]
-
-[[bin]]
-name="rtmp-diag"
-path="src/cli.rs"
-
 [features]
 desktop=["dep:tauri","dep:tauri-build","dep:png"]
 custom-protocol=["desktop","tauri/custom-protocol"]

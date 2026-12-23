@@ -1,41 +1,41 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
-use rtmp_check::{builtin, diagnose, Options};
-#[derive(serde::Deserialize)]
-struct NetworkSettings {
-    trace: String,
-    mtr: bool,
-    rdns: bool,
-    online_geo: bool,
-    mmdb: Option<String>,
-    resolver: Option<String>,
-    trace_index: usize,
-}
+#![cfg_attr(
+    all(windows, feature = "desktop", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+mod cli;
+mod worker;
+use rtmp_check::logbook;
+
+#[cfg(feature = "desktop")]
 #[tauri::command]
-async fn check(
-    url: String,
-    test: Option<String>,
-    input: Option<String>,
-    original: bool,
-    confirmed: bool,
-    network: NetworkSettings,
-) -> serde_json::Value {
-    let options = Options {
-        trace: network.trace,
-        mtr: network.mtr,
-        rdns: network.rdns,
-        online_geo: network.online_geo,
-        mmdb: network.mmdb,
-        resolver: network.resolver,
-        trace_index: network.trace_index,
-        push_url: url,
-        test_url: test,
-        input,
-        allow_push_original: original,
-        yes: confirmed,
-        ..Default::default()
-    };
-    diagnose(options, &builtin()).await
+async fn check(request: worker::Request) -> Result<serde_json::Value, &'static str> {
+    let result = worker::launch(request).await;
+    if let Err(code) = &result {
+        logbook::event(code, None)
+    } else {
+        logbook::event("CHECK_RETURNED", None)
+    }
+    result
 }
+#[cfg(feature = "desktop")]
+#[tauri::command]
+fn logs() -> Result<String, ()> {
+    logbook::recent()
+}
+#[cfg(feature = "desktop")]
+#[tauri::command]
+fn ui_error(kind: String) {
+    logbook::event(
+        match kind.as_str() {
+            "check" => "UI_CHECK_ERROR",
+            "export" => "UI_EXPORT_ERROR",
+            "promise" => "UI_PROMISE_ERROR",
+            _ => "UI_ERROR",
+        },
+        None,
+    )
+}
+#[cfg(feature = "desktop")]
 #[tauri::command]
 fn export_report(app: tauri::AppHandle, data: String) -> Result<(), ()> {
     use std::io::Write;
@@ -50,8 +50,40 @@ fn export_report(app: tauri::AppHandle, data: String) -> Result<(), ()> {
         .map_err(|_| ())
 }
 fn main() {
+    logbook::install();
+    let arg = std::env::args_os().nth(1);
+    if arg.as_deref() == Some(std::ffi::OsStr::new("--diagnostic-worker")) {
+        std::process::exit(worker::run())
+    }
+    if arg.is_some() || !cfg!(feature = "desktop") {
+        #[cfg(all(windows, feature = "desktop", not(debug_assertions)))]
+        unsafe {
+            #[link(name = "kernel32")]
+            extern "system" {
+                fn AttachConsole(process_id: u32) -> i32;
+                fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+            }
+            // Preserve redirected handles when launched by scripts.
+            if GetStdHandle(-11i32 as u32).is_null() {
+                AttachConsole(u32::MAX);
+            }
+        }
+        cli::main();
+        return;
+    }
+    #[cfg(feature = "desktop")]
+    desktop()
+}
+#[cfg(feature = "desktop")]
+fn desktop() {
+    logbook::event("DESKTOP_START", None);
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![check, export_report])
+        .invoke_handler(tauri::generate_handler![
+            check,
+            export_report,
+            logs,
+            ui_error
+        ])
         .run(tauri::generate_context!())
         .expect("RTMP Check startup failed")
 }

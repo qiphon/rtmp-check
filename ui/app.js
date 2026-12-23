@@ -58,26 +58,28 @@ document.querySelector('form').onsubmit=async e=>{
   render()
   renderPath()
   try{
-    report=await window.__TAURI__.core.invoke('check',args)
+    report=await window.__TAURI__.core.invoke('check',{request:args})
     render(report.checks)
     renderPath(report.evidence?.find(e=>e.type==="route"))
     $('status').parentElement.className=report.overall
     $('status').textContent=[names[report.overall],report.failure_code,'置信度 '+report.confidence].filter(Boolean).join('　')
     $('advice').textContent=report.suggestion
     $('notice').textContent=[report.warning_codes.join(' · '),report.side_effects_notice].filter(Boolean).join('　')
-    document.querySelector('pre').textContent=JSON.stringify(report,null,2)
+    document.querySelector('#proof pre').textContent=JSON.stringify(report,null,2)
     $('proof').hidden=false
     $('save').disabled=false
-  }catch{
+  }catch(error){
+    logError('check')
+    const code=typeof error==='string'&&/^[A-Z_]{2,40}$/.test(error)?error:'CHECK_ERROR'
     $('status').textContent='诊断未完成'
-    $('advice').textContent='无法调用本机诊断引擎，请重新打开桌面应用。'
-  }finally{controls.forEach(el=>el.disabled=false);networkControls()}
+    $('advice').textContent='检查中断（'+code+'）。可直接重试，或展开下方错误日志查看详情。'
+  }finally{if($('logPanel').open)refreshLogs();controls.forEach(el=>el.disabled=false);networkControls()}
 }
 $('save').onclick=async()=>{
   try{
     await window.__TAURI__.core.invoke('export_report',{data:JSON.stringify(report,null,2)})
     $('save').textContent='已保存至下载目录'
-  }catch{$('save').textContent='保存失败，重试'}
+  }catch{logError('export');$('save').textContent='保存失败，重试'}
 }
 
 function networkControls(){
@@ -126,3 +128,18 @@ function renderPath(path){
     cell(fmt(h.min_ms));cell(fmt(h.max_ms));cell(fmt(h.stddev_ms))
   }
 }
+
+function logError(kind){
+  try{window.__TAURI__.core.invoke('ui_error',{kind}).catch(()=>{})}catch{}
+}
+window.addEventListener('error',()=>logError('script'))
+window.addEventListener('unhandledrejection',()=>logError('promise'))
+async function refreshLogs(){
+  const panel=$('logText')
+  try{
+    panel.textContent=await window.__TAURI__.core.invoke('logs')
+    panel.scrollTop=panel.scrollHeight
+  }catch{panel.textContent='无法读取日志，请检查本地日志目录权限。'}
+}
+$('logPanel').ontoggle=()=>{if($('logPanel').open)refreshLogs()}
+$('refreshLogs').onclick=refreshLogs

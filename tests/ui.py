@@ -8,7 +8,12 @@ with sync_playwright() as p:
     page.on("pageerror",lambda e:errors.append(str(e)))
     page.add_init_script("""window.calls=[];
     window.__TAURI__={core:{invoke: async (name,args)=>{
+      if(name==='logs')return 'WORKER_EXIT'
+      if(name==='ui_error')return
+      if(name==='check')args=args.request
       window.calls.push({name,args})
+      if(name==='export_report')return
+      if(window.failCheck)throw 'WORKER_EXIT' 
       return {checks:[],overall:"INCONCLUSIVE",confidence:"low",warning_codes:[],
       suggestion:"mock",side_effects_notice:"mock",
       evidence:args.network.trace?[{type:"route",engine:"NextTrace",protocol:"tcp",target:"127.0.0.1:1935",
@@ -42,6 +47,15 @@ with sync_playwright() as p:
     assert page.evaluate("calls[3].args.network.mtr")
     assert "20.0%" in page.inner_text("#hops")
     assert "<test>" in page.inner_text("#hops")
+    page.evaluate("window.failCheck=true")
+    page.click("#run")
+    page.wait_for_selector("#run:enabled")
+    assert "WORKER_EXIT" in page.inner_text("#advice")
+    page.click("#logPanel summary")
+    assert page.inner_text("#logText")=="WORKER_EXIT"
+    page.evaluate("window.failCheck=false")
+    page.click("#run")
+    page.wait_for_selector("#save:enabled")
     page.select_option("#mode","test")
     assert page.is_visible("#test")
     for w in [720,1060]:

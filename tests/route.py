@@ -14,7 +14,7 @@ def check(path, *args):
         port = sock.getsockname()[1]
         url = f"rtmp://127.0.0.1:{port}/secret/app?sign=private"
         result = subprocess.run(
-            ["target/debug/rtmp-diag", "check", url, "--dry-run", "--nexttrace-path", path,
+            ["target/debug/rtmp-check", "check", url, "--dry-run", "--nexttrace-path", path,
              "--json", "-", *args], capture_output=True, timeout=18)
     assert result.returncode == 1, result
     report = json.loads(result.stdout)
