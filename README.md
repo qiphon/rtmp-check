@@ -40,15 +40,20 @@ python3 tests/loopback.py
 
 上述本地开发命令使用系统媒体工具。复现发布版时，在 Ubuntu 24.04 安装 `build-essential nasm pkg-config libssl-dev`，执行 `bash .github/scripts/build-media.sh linux`。Windows 目标另装 `gcc-mingw-w64-x86-64`，将脚本参数换为 `windows` 并将生成的 `media-bin` 目录复制到 Windows 仓库根目录。在目标系统使用 `cargo build --locked --release --features custom-protocol,embedded-media --bin rtmp-check` 构建，再运行 `python tests/loopback.py --embedded` 验证。
 
-桌面默认只执行 A 地址预检、B DNS 与 TCP、C 协议握手。填入本地文件绝对路径后额外运行 E。选择独立测试流会切换整条诊断链路至该签名地址。原流模式需确认，最多推送 3 秒。导出按钮写入系统下载目录。
+## 一键检测与图片试推
 
-## 用 OBS 的配置验证推流
+桌面默认选择「自动检测」。填入域名或服务器地址后点击「一键检测」，即可执行地址预检、DNS、多地址网络检测和握手。提供本地文件后还会校验业务媒体。可在报告中查看每个地址和协议的结果，或导出 JSON 到下载目录。
 
-「链路通过 · 未执行推流」（`PUSH_NOT_EXECUTED`）表示地址预检、TCP 和握手已通过，但没有发送发布请求。单击「检查链路」或在默认模式下按 Enter 只检查链路，即使填写了推流码也不会发布。此时 JSON 保留 `INCONCLUSIVE`，不能据此判断推流码是否有效。
+1. 填入 OBS 的服务器地址和推流码，或粘贴完整推流 URL。主按钮自动变为「检测并试推」，按 Enter 效果相同。
+2. 若 OBS 正在直播，请提供独立的已签名测试流。验证原流前先停止使用同一推流码的 OBS，以免发生流名冲突或抢占直播。
+3. 确认一次后，工具在原地址握手通过时自动推送静态图片和静音 AAC。原流 3 秒，独立测试流默认 8 秒。选择「仅测链路」仍会检测网络和握手，取消则不开始本次诊断。
+4. D 阶段报告 FFmpeg 实际输出帧数和媒体时长。完成要求包括退出码 0、结束标志、足量视频帧和媒体时长。服务端录制、转码和下游播放需另外核实。
 
-1. 将 OBS 的「服务器」和「推流码」分别填入两栏。验证推流使用内置的 H.264 和 AAC 测试信号。
-2. 若 OBS 正在直播，请使用独立的已签名测试流。验证同一推流码前先停止 OBS，以免发生流名冲突或抢占直播。
-3. 点击「验证推流 · 3 秒」并确认。工具会重新检查链路，再推送测试画面和声音。请看 D 阶段结果。取消确认不会发布，快捷按钮也不会改变默认模式。
+缺少推流码和完整路径，或仅选择链路检测时，握手成功会显示「链路通过 · 未执行推流」（`PUSH_NOT_EXECUTED`）。此时 JSON 保留 `INCONCLUSIVE`，不能判断推流码是否有效。测试图片可用带 librsvg 的 FFmpeg 重新生成。
+
+```sh
+ffmpeg -loop 1 -framerate 25 -i assets/test-card.svg -t 1 -an -c:v libx264 -profile:v baseline -pix_fmt yuv420p -g 25 -crf 17 -movflags +faststart -y assets/test-card.mp4
+```
 
 分栏输入参考 [OBS 的 RTMP 输出](https://github.com/obsproject/obs-studio/blob/8057a2e642bd3700d3ace9dce987e12d3c99b0b8/plugins/obs-outputs/rtmp-stream.c#L1179-L1223) 和 [推流码解析](https://github.com/obsproject/obs-studio/blob/8057a2e642bd3700d3ace9dce987e12d3c99b0b8/plugins/obs-outputs/librtmp/parseurl.c#L252-L278)。服务器路径及其参数用于连接的 `app`、`tcUrl`，推流码及其参数用于发布的 `playpath`。推流码中的百分号编码解码一次，原有加号保留。完整 URL 单栏输入仍原样交给 FFmpeg。工具不会读取 OBS 配置，测试结果只代表本次 FFmpeg 推流。
 
@@ -76,7 +81,7 @@ rtmp-check rules reload --rules rules.json
 rtmp-check rules rollback --rules rules.json
 ```
 
-默认不改流名、不发布。--test-stream 仅替换末段，调用方需保证签名匹配。非交互发布必须额外指定 --yes。测试信号为 640×360、25 fps、H.264 和 AAC，业务输入文件只用于本地检查。真实推流可能触发录制、计费、转码、状态变化和告警，测试流由服务端按既定策略回收。FFmpeg 无法完全复现业务 SDK。签名可能在本机进程参数中可见，使用短期独立测试凭据。报告隐藏查询串，保留流名和 IP，分享前检查路径是否含密钥。
+CLI 默认不改流名、不发布。--test-stream 仅替换末段，调用方需保证签名匹配。非交互发布必须额外指定 --yes。测试信号为 640×360、25 fps、H.264 静态图和静音 AAC，业务输入文件只用于本地检查。真实推流可能触发录制、计费、转码、状态变化和告警，测试流由服务端按既定策略回收。FFmpeg 无法完全复现业务 SDK。签名可能在本机进程参数中可见，使用短期独立测试凭据。报告隐藏查询串，保留流名和 IP，分享前检查路径是否含密钥。
 
 --json - 输出 JSON 至标准输出。退出码 0 表示 PASS 或 PASS_WITH_WARNINGS，1 表示 FAIL 或 INCONCLUSIVE，2 指工具或参数错误。未执行发布且前序无致命错误时返回 INCONCLUSIVE。故障码、建议与排序见 [codes.json](codes.json)。为防止签名外泄，仅保留日志中的数值进度、退出码和规则结果。
 
@@ -110,16 +115,19 @@ rtmp-check check --fill-probe-result server.json --fill-probe-result subnet.json
 参考 [OpenTrace](https://github.com/Archeb/opentrace) 的工作方式，在 Rust 中独立实现适配器，调用外部 [NextTrace](https://github.com/nxtrace/NTrace-core/releases) 的 MTR RAW 接口。仓库和构建产物不包含这两个项目的源码或二进制。
 
 1. 将 NextTrace 完整版放入 PATH，CLI 也可以用 --nexttrace-path 指定可信程序的绝对路径。按对应系统文档配置探测权限，Windows 使用 TCP 或 UDP 需要 Npcap。
-2. 在桌面「网络检测」选择 ICMP、TCP 或 UDP，或使用以下命令。TCP 和 UDP 使用推流地址的端口。默认不启动追踪，不会通过 HTTP API 开放该功能。
-3. 勾选 MTR 后每跳最多采样 5 次，关闭 MTR 时使用单轮采样。最多 30 跳，追踪 13 秒后停止并保留已收到的结果。界面和 JSON 显示各跳响应地址、收发数、未应答比例、往返耗时及标准差。负载均衡时统计按跳数合并，保留全部响应地址。中间节点限速或不回包不代表实际转发丢包。
+2. 桌面和 CLI 默认对所有选中地址（默认最多 4 个）并行执行 ICMP、TCP、UDP 路由检测，开启 MTR 与反向 DNS。TCP 和 UDP 使用推流端口。可在「网络设置」选择单一协议或关闭追踪。HTTP API 不启动路由检测。
+3. 全协议模式额外对照另一种协议的标准端口（RTMP 1935 或 RTMPS 443），原端口与对照端口相同时跳过对照。仅检查连接和握手，不向对照端口传递推流码或发布媒体，失败不会触发降级推流。
+4. 勾选 MTR 后每跳最多采样 5 次，关闭 MTR 时使用单轮采样。最多 30 跳，追踪 13 秒后停止并保留已收到的结果。界面和 JSON 显示各跳响应地址、收发数、未应答比例、往返耗时及标准差。负载均衡时统计按跳数合并，保留全部响应地址。中间节点限速或不回包不代表实际转发丢包。
 
 ```sh
+rtmp-check check --dry-run --trace all "$PUSH_URL"
+rtmp-check check --dry-run --trace off "$PUSH_URL"
 rtmp-check check --dry-run --trace tcp --mtr "$PUSH_URL"
 rtmp-check check --dry-run --trace icmp --trace-index 2 --rdns "$PUSH_URL"
 rtmp-check check --dry-run --trace udp --mmdb ./ipinfoLocal.mmdb "$PUSH_URL"
 rtmp-check check --no-push --resolver https://dns.example.org/dns-query "$PUSH_URL"
 ```
 
-自定义解析器可填 DNS IP（UDP 53）或 HTTPS DoH 地址（RFC 8484 POST）。查询 A 和 AAAA，按结果去重。--trace-index 从 1 开始，选择 DNS 列表中的一个节点；普通 TCP 和握手仍按 max_ips 并行检测。FFmpeg 独立使用系统解析。自定义 DNS 会向所选服务器发送域名。NextTrace 接收数值 IP，不接收推流 URL。默认禁用反向解析和在线归属查询。--rdns 查询 PTR，--online-geo 会向外部服务发送节点 IP，也可用 --mmdb 选择本地 IPInfo 数据库。
+自定义解析器可填 DNS IP（UDP 53）或 HTTPS DoH 地址（RFC 8484 POST）。查询 A 和 AAAA，按结果去重。--trace-index 0 追踪全部已选地址，指定单个节点时从 1 开始编号。指定单协议时 CLI 默认取第一个节点；普通 TCP 和握手仍按 max_ips 并行检测。FFmpeg 独立使用系统解析。自定义 DNS 会向所选服务器发送域名。NextTrace 接收数值 IP，不接收推流 URL。全协议模式默认使用 NextTrace 查询 PTR，可在界面关闭或在 CLI 配置中设置 `rdns: false`。默认禁用在线归属查询。--online-geo 会向外部服务发送节点 IP，也可用 --mmdb 选择本地 IPInfo 数据库。
 
-NextTrace 缺失或无有效输出时，Linux 尝试系统 traceroute，Windows 仅 ICMP 可降级为 tracert（固定每跳 3 次，低于 1 ms 以 0.5 ms 估算）。系统工具不提供归属信息或周期性 MTR，降级时使用一次多样本探测。工具不可用或部分超时将标记在 evidence 的 route 项，不改变 RTMP 结论。
+NextTrace 缺失或无有效输出时，Linux 尝试系统 traceroute，Windows 仅 ICMP 可降级为 tracert（固定每跳 3 次，低于 1 ms 以 0.5 ms 估算）。系统工具不提供归属信息或周期性 MTR，降级时使用一次多样本探测。没有路由样本时，TCP 可参考连接结果，UDP 会发送一个空数据报测试终点，无回复时状态未知。工具不可用或部分超时将标记在 evidence 的 route 项，不改变 RTMP 结论。

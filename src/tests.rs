@@ -307,3 +307,64 @@ async fn chain_only_never_reports_a_publish_rejection() {
         assert!(!r.to_string().contains("private"));
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn all_routes_cover_each_address_and_keep_protocols_separate() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let tool = dir.path().join("trace");
+    std::fs::write(
+        &tool,
+        r#"#!/bin/sh
+for arg in "$@"; do addr=$arg; done
+case "$*" in
+  *--tcp*) ms=2 ;;
+  *--udp*) ms=3 ;;
+  *) ms=1 ;;
+esac
+echo "1|$addr||$ms||||||||"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut o = Options {
+        trace: "all".into(),
+        trace_index: 0,
+        nexttrace_path: tool.to_string_lossy().into(),
+        ..Default::default()
+    };
+    let ips = [
+        "127.0.0.1:1935".parse().unwrap(),
+        "[::1]:1935".parse().unwrap(),
+    ];
+    let results = route::batch(&ips, &o).await;
+    assert_eq!(results.len(), 6);
+    for (i, r) in results.iter().enumerate() {
+        assert_eq!(r["target"], ips[i / 3].to_string());
+        assert_eq!(r["protocol"], ["icmp", "tcp", "udp"][i % 3]);
+        assert_eq!(r["hops"][0]["avg_ms"].as_f64(), Some((i % 3 + 1) as f64));
+        assert_eq!(r["reached"], true);
+    }
+    o.trace_index = 2;
+    let selected = route::batch(&ips, &o).await;
+    assert_eq!(selected, results[3..]);
+}
+
+#[tokio::test]
+async fn pinned_service_never_runs_client_probes() {
+    let (mut o, h) = mock(3, 3072).await;
+    o.trace = "all".into();
+    o.pin = Some("127.0.0.1".parse().unwrap());
+    let report = diagnose(o, &builtin()).await;
+    h.await.unwrap();
+    assert_eq!(report["checks"][2]["status"], "PASS");
+    assert!(!report["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|e| matches!(
+            e["type"].as_str(),
+            Some("route" | "protocol_control" | "control_443")
+        )));
+}

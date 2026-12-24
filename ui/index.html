@@ -10,34 +10,36 @@
 </aside>
 <main>
 <form>
-<div class="row"><label for="url">推流地址</label><select id="mode" aria-label="检测范围"><option value="safe">仅检查链路</option><option value="test">独立测试流</option><option value="original">原流推送 · 3 秒</option></select></div>
-<div class="row"><input autofocus id="url" type="text" required autocomplete="off" placeholder="域名、rtmp://host/live 或完整推流地址" spellcheck="false"><button id="run">检查链路 →</button></div>
-<div class="row" id="keyRow"><label for="streamKey">推流码</label><input id="streamKey" type="text" autocomplete="off" spellcheck="false" placeholder="可选 · 流名或流名?sign=…，完整地址可留空"><button id="publish" type="submit">验证推流 · 3 秒</button></div>
-<p id="keyHint">检查链路不发送音视频。按 OBS 分别填写服务器地址和推流码，点击「验证推流」并确认后才会实际发布。</p>
+<div class="row"><label for="url">推流地址</label><select id="mode" aria-label="检测范围"><option value="auto">自动检测</option><option value="safe">仅检查链路</option><option value="test">独立测试流</option><option value="original">原流推送 · 3 秒</option></select></div>
+<div class="row"><input autofocus id="url" type="text" required autocomplete="off" placeholder="域名、rtmp://host/live 或完整推流地址" spellcheck="false"><button id="run">一键检测 →</button></div>
+<div class="row" id="keyRow"><label for="streamKey">推流码</label><input id="streamKey" type="text" autocomplete="off" spellcheck="false" placeholder="可选 · 流名或流名?sign=…，完整地址可留空"></div>
+<p id="keyHint"></p>
 <input id="test" type="text" autocomplete="off" spellcheck="false" placeholder="完整的独立测试地址（含签名），所有阶段将检查该地址" hidden>
-<details id="network"><summary>网络检测 · 路由追踪、MTR 与 DNS</summary>
+<details id="network"><summary>网络设置 · <span id="scope"></span></summary>
 <div class="settings">
-<label>追踪协议<select id="trace"><option value="">关闭</option><option value="icmp">ICMP</option><option value="tcp">TCP · 推流端口</option><option value="udp">UDP · 推流端口</option></select></label>
-<label>目标地址<select id="index"><option value="1">DNS 第 1 项</option><option value="2">DNS 第 2 项</option><option value="3">DNS 第 3 项</option><option value="4">DNS 第 4 项</option></select></label>
+<label>追踪协议<select id="trace"><option value="all">全部协议</option><option value="">关闭</option><option value="icmp">ICMP</option><option value="tcp">TCP · 推流端口</option><option value="udp">UDP · 推流端口</option></select></label>
+<label>目标地址<select id="index"><option value="0">全部地址</option><option value="1">DNS 第 1 项</option><option value="2">DNS 第 2 项</option><option value="3">DNS 第 3 项</option><option value="4">DNS 第 4 项</option></select></label>
 <label>节点归属<select id="geo"><option value="off">不查询</option><option value="local">本地 IPInfo MMDB</option><option value="online">在线查询 · 共享节点 IP</option></select></label>
 </div>
-<div class="row switches"><label><input type="checkbox" id="mtr">MTR 多轮采样</label><label><input type="checkbox" id="rdns">反向 DNS</label></div>
+<div class="row switches"><label><input type="checkbox" id="mtr" checked>MTR 多轮采样</label><label><input type="checkbox" id="rdns" checked>反向 DNS</label></div>
 <input id="mmdb" hidden placeholder="本地 IPInfo .mmdb 文件路径">
 <input id="resolver" aria-label="自定义 DNS" placeholder="系统 DNS · 可填 DNS 服务器 IP 或 HTTPS DoH 地址">
-<p>追踪需 NextTrace，缺失时尝试系统工具。自定义 DNS 只用于诊断解析，FFmpeg 使用系统 DNS。</p>
+<p>默认最多 4 个地址，使用 NextTrace 或系统工具。在线归属查询默认关闭。自定义 DNS 只用于诊断解析，FFmpeg 使用系统 DNS。</p>
 </details>
 <details><summary>业务媒体校验 · 可选</summary><input id="input" placeholder="本地媒体文件绝对路径，仅供 ffprobe 读取"></details>
 </form>
 <section>
 <div class="row"><h2>诊断报告</h2><button type="button" id="save" disabled>导出 JSON ↓</button></div>
-<article><b id="status">等待诊断</b><p id="advice">检查链路仅验证地址、网络和握手。验证推流需提供有效推流码并确认，发布版已内置 FFmpeg。</p></article>
+<article><b id="status">等待诊断</b><p id="advice">填写服务器地址即可检查网络。提供推流码或完整推流地址后，确认一次即可验证图片推流。</p></article>
+<div id="stages"></div>
 <div id="path" hidden>
-<div class="row"><h3>路由追踪</h3><small id="engine"></small></div>
+<div class="row"><h3>网络明细</h3><small id="engine"></small></div>
+<div id="controls"></div>
+<div id="routes"></div>
 <p id="pathSummary"></p>
 <div class="scroll"><table><thead><tr><th>跳</th><th>节点 / 归属</th><th>收 / 发</th><th>丢包</th><th>平均 ms</th><th>最快</th><th>最慢</th><th>标准差</th></tr></thead><tbody id="hops"></tbody></table></div>
-<p>中间节点可能限制应答，请结合终点和推流握手判断。</p>
+<p>点击协议查看各跳。中间节点可能限制应答，对照端口和路由结果不影响原地址的推流判定。</p>
 </div>
-<div id="stages"></div>
 <details id="proof" hidden><summary>查看脱敏证据与完整报告</summary><pre></pre></details>
 <footer id="notice"></footer>
 <details id="logPanel"><summary>查看错误日志</summary>
@@ -45,5 +47,5 @@
 <button type="button" id="refreshLogs">刷新日志</button>
 <pre id="logText"></pre></details>
 </section></main>
-<dialog><h2>确认真实推流</h2><p id="risk"></p><div class="row"><button id="cancel">取消</button><button id="confirm">确认推流</button></div></dialog>
+<dialog><h2>确认真实推流</h2><p id="risk"></p><div class="row"><button id="cancel" autofocus>取消</button><button id="linkOnly" type="button">仅测链路</button><button id="confirm">确认推流</button></div></dialog>
 <script src="app.js"></script><script src="updates.js"></script></html>

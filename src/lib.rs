@@ -460,7 +460,12 @@ impl Report {
         self.v
     }
 }
-async fn chain(r: &mut Report, o: &Options, rules: &media::Rules) -> Result<(), Code> {
+async fn chain(
+    r: &mut Report,
+    o: &Options,
+    rules: &media::Rules,
+    routes: net::RouteSender,
+) -> Result<(), Code> {
     logbook::event("PRECHECK", None);
     let t = target(o)?;
     r.v["push_url"] = json!(t.masked);
@@ -505,7 +510,10 @@ async fn chain(r: &mut Report, o: &Options, rules: &media::Rules) -> Result<(), 
         r.ev(json!({"stage":"B","type":"comparison","observations":r.probes}))
     }
     logbook::event("NETWORK_START", None);
-    let (mut result, remote) = tokio::join!(net::run(r, &t, o), probes::collect(&o.probe_node, &t));
+    let (mut result, remote) = tokio::join!(
+        net::run(r, &t, o, routes),
+        probes::collect(&o.probe_node, &t)
+    );
     for (role, data) in remote {
         if let Some(value) = data {
             r.probes[&role] = value.clone();
@@ -551,8 +559,13 @@ async fn chain(r: &mut Report, o: &Options, rules: &media::Rules) -> Result<(), 
         logbook::event("PUSH_START", None);
         if let Err(c) = media::push(r, &t, o, rules).await {
             r.issue(c);
-            if c == "UNKNOWN" {
-                r.check("D", "FAIL", Some(c), "无法归类 FFmpeg 错误")
+            if c == "UNKNOWN" && r.v["checks"][3]["status"] != "FAIL" {
+                r.check(
+                    "D",
+                    "FAIL",
+                    Some(c),
+                    "无法准备测试图片，请检查临时目录写入权限",
+                )
             }
         }
     } else {
@@ -642,16 +655,25 @@ pub async fn diagnose(o: Options, rules: &media::Rules) -> Value {
         }
         None
     };
+    // Trace in parallel with the main chain. An unresponsive router must never
+    // delay publish or consume the validity window of a signed stream key.
+    let (routes, pending) = tokio::sync::oneshot::channel();
+    let mut extra = Vec::new();
     let mut inspected = None;
     let work = async {
         tokio::join!(
             async {
-                let res = chain(&mut r, &o, rules).await;
+                let res = chain(&mut r, &o, rules, routes).await;
                 if let Err(c) = res {
                     r.issue(c)
                 }
             },
-            async { inspected = media.await }
+            async { inspected = media.await },
+            async {
+                if let Ok(plan) = pending.await {
+                    extra = net::supplement(plan, &o).await;
+                }
+            }
         );
     };
     if o.max_ips == 0
@@ -673,6 +695,9 @@ pub async fn diagnose(o: Options, rules: &media::Rules) -> Value {
         r.issue("UNKNOWN")
     } else if timeout(sec(o.global_timeout), work).await.is_err() {
         r.issue("DIAG_TIMEOUT")
+    }
+    for e in extra {
+        r.ev(e);
     }
     match inspected {
         Some(Ok((data, codes))) => {

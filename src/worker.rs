@@ -1,7 +1,7 @@
 use rtmp_check::{builtin, diagnose, logbook, Options};
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
-#[derive(Deserialize, Serialize, Default)]
+#[derive(Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 struct NetworkSettings {
     trace: String,
@@ -11,6 +11,19 @@ struct NetworkSettings {
     mmdb: Option<String>,
     resolver: Option<String>,
     trace_index: Option<usize>,
+}
+impl Default for NetworkSettings {
+    fn default() -> Self {
+        Self {
+            trace: "all".into(),
+            mtr: true,
+            rdns: true,
+            online_geo: false,
+            mmdb: None,
+            resolver: None,
+            trace_index: None,
+        }
+    }
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -50,7 +63,7 @@ fn execute() -> Result<(), &'static str> {
         online_geo: n.online_geo,
         mmdb: n.mmdb,
         resolver: n.resolver,
-        trace_index: n.trace_index.unwrap_or(1),
+        trace_index: n.trace_index.unwrap_or(0),
         ..Default::default()
     };
     let rt = tokio::runtime::Builder::new_current_thread()

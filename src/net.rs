@@ -75,6 +75,7 @@ async fn exchange(mut s: impl AsyncRead + AsyncWrite + Unpin) -> Result<(), Stri
 }
 async fn handshake(ip: SocketAddr, host: &str, secure: bool, limit: u64) -> (Option<Code>, Value) {
     let start = Instant::now();
+    let mut tls_established = false;
     let mut phase = "RTMP_HANDSHAKE_FAILED";
     let res = timeout(sec(limit), async {
         let raw = TcpStream::connect(ip)
@@ -86,6 +87,7 @@ async fn handshake(ip: SocketAddr, host: &str, secure: bool, limit: u64) -> (Opt
                 phase = code;
                 code.to_owned()
             })?;
+            tls_established = true;
             phase = "RTMP_HANDSHAKE_FAILED";
             exchange(s).await
         } else {
@@ -97,13 +99,28 @@ async fn handshake(ip: SocketAddr, host: &str, secure: bool, limit: u64) -> (Opt
     let code = res.is_err().then_some(phase);
     (
         code,
-        json!({"stage":"C","type":"handshake","target":ip,"tls":secure,"code":code,"detail":res.err().unwrap_or("RTMP v3 · C2".into()),"ms":start.elapsed().as_millis()}),
+        json!({"stage":"C","type":"handshake","target":ip,"tls":secure,"tls_established":tls_established,"code":code,"detail":res.err().unwrap_or("RTMP v3 · C2".into()),"ms":start.elapsed().as_millis()}),
     )
 }
-async fn control(addr: SocketAddr, host: &str) -> Value {
+async fn control(addr: SocketAddr, host: &str, secure: bool, compare: bool) -> Value {
     let mut e = tcp(addr, 3).await;
-    e["type"] = json!("control_443");
-    if e["state"] == "OPEN" {
+    e["type"] = json!(if secure {
+        "control_443"
+    } else {
+        "protocol_control"
+    });
+    if compare {
+        e["protocol"] = json!(if secure { "rtmps" } else { "rtmp" });
+        if e["state"] == "OPEN" {
+            let (code, detail) = handshake(addr, host, secure, 4).await;
+            e["handshake"] = json!(code.is_none());
+            e["code"] = json!(code);
+            e["handshake_ms"] = detail["ms"].clone();
+            if secure {
+                e["tls"] = detail["tls_established"].clone();
+            }
+        }
+    } else if e["state"] == "OPEN" {
         e["tls"] = json!(matches!(
             timeout(sec(2), async {
                 let raw = TcpStream::connect(addr).await.map_err(|_| "TCP")?;
@@ -115,7 +132,37 @@ async fn control(addr: SocketAddr, host: &str) -> Value {
     }
     e
 }
-pub async fn run(r: &mut Report, t: &Target, o: &Options) -> Result<(), Code> {
+
+pub(super) struct RoutePlan {
+    ips: Vec<SocketAddr>,
+    host: String,
+    secure: bool,
+    filtered_control: bool,
+}
+pub(super) type RouteSender = tokio::sync::oneshot::Sender<RoutePlan>;
+
+pub(super) async fn supplement(plan: RoutePlan, o: &Options) -> Vec<Value> {
+    let compare = async {
+        // Never send app, key or publish to an alternate port.
+        if o.trace != "all" || plan.filtered_control {
+            return Vec::new();
+        }
+        let secure = !plan.secure;
+        let port = if secure { 443 } else { 1935 };
+        join_all(
+            plan.ips
+                .iter()
+                .filter(|ip| ip.port() != port)
+                .map(|addr| control(SocketAddr::new(addr.ip(), port), &plan.host, secure, true)),
+        )
+        .await
+    };
+    let (mut evidence, routes) = tokio::join!(compare, route::batch(&plan.ips, o));
+    evidence.extend(routes);
+    evidence
+}
+
+pub async fn run(r: &mut Report, t: &Target, o: &Options, routes: RouteSender) -> Result<(), Code> {
     let start = Instant::now();
     let mut ips = vec![];
     for a in resolver::resolve(t, o).await? {
@@ -133,23 +180,15 @@ pub async fn run(r: &mut Report, t: &Target, o: &Options) -> Result<(), Code> {
     }
     r.ev(json!({"stage":"B","type":"dns","resolver":if t.host.parse::<IpAddr>().is_ok(){"literal"}else if o.resolver.as_ref().is_some_and(|s|s.starts_with("https://")){"DoH"}else if o.resolver.is_some(){"UDP"}else{"system"},"addresses":ips,"truncated":ips.len()>o.max_ips,"ms":start.elapsed().as_millis()}));
     ips.truncate(o.max_ips);
-    if o.pin.is_none() && matches!(o.trace.as_str(), "tcp" | "icmp" | "udp") {
-        if let Some(&ip) = ips.get(o.trace_index.wrapping_sub(1)) {
-            let (result, ev) = tokio::join!(test_addresses(r, t, o, &ips), route::run(ip, o));
-            r.ev(ev);
-            return result;
-        }
-        r.ev(json!({"stage":"B","type":"route","status":"UNAVAILABLE","detail":"所选地址序号超出已探测范围","hops":[]}));
-    }
-    test_addresses(r, t, o, &ips).await
-}
-async fn test_addresses(
-    r: &mut Report,
-    t: &Target,
-    o: &Options,
-    ips: &[SocketAddr],
-) -> Result<(), Code> {
     let results = join_all(ips.iter().map(|a| tcp(*a, o.tcp_timeout))).await;
+    if o.pin.is_none() && matches!(o.trace.as_str(), "all" | "tcp" | "icmp" | "udp") {
+        let _ = routes.send(RoutePlan {
+            ips: ips.clone(),
+            host: t.host.clone(),
+            secure: t.secure,
+            filtered_control: t.port == 1935 && results.iter().all(|v| v["state"] == "FILTERED"),
+        });
+    }
     let mut open = vec![];
     for (a, e) in ips.iter().zip(&results) {
         r.ev(e.clone());
@@ -171,10 +210,14 @@ async fn test_addresses(
             "NETWORK_BLOCKED_UNVERIFIED"
         };
         if all("FILTERED") && t.port == 1935 {
-            let controls = join_all(
-                ips.iter()
-                    .map(|a| control(SocketAddr::new(a.ip(), 443), &t.host)),
-            )
+            let controls = join_all(ips.iter().map(|a| {
+                control(
+                    SocketAddr::new(a.ip(), 443),
+                    &t.host,
+                    true,
+                    o.pin.is_none() && o.trace == "all",
+                )
+            }))
             .await;
             for e in controls {
                 if e["state"] == "OPEN" {
@@ -206,7 +249,14 @@ async fn test_addresses(
     if hs.iter().any(|x| x.0.is_some()) {
         r.warn("PARTIAL_REACHABILITY")
     }
-    r.pass("C", "RTMP v3 握手完成");
+    r.pass(
+        "C",
+        if t.secure {
+            "RTMPS · TLS 证书和 RTMP v3 握手通过"
+        } else {
+            "RTMP v3 握手完成"
+        },
+    );
     Ok(())
 }
 

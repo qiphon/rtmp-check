@@ -37,20 +37,35 @@ def relay_publish(listener, receiver_address):
                 peers[source].sendall(data)
 
 
-def verify_publish(data, endpoint):
+def verify_publish(data, endpoint, full):
     # AMF0 strings in the initial connect and publish messages.
     def string(value):
         value = value.encode()
         return b"\x02" + len(value).to_bytes(2, "big") + value
     commands = data[3073:]  # C0, C1, C2
-    assert b"app" + string("live?token=ABC") in commands
-    assert b"tcUrl" + string(endpoint) in commands
+    # The first AMF command uses type-0 headers. Reassemble the initial
+    # 128-byte RTMP chunks before checking fields that straddle a boundary.
+    assert commands[0] == 3 and commands[7] == 20
+    remaining = int.from_bytes(commands[4:7], "big")
+    offset = 12
+    connect = bytearray()
+    while remaining:
+        size = min(128, remaining)
+        connect.extend(commands[offset:offset+size])
+        offset += size
+        remaining -= size
+        if remaining:
+            assert commands[offset] == 0xc3
+            offset += 1
+    assert b"app" + string("live" if full else "live?token=ABC") in connect
+    assert b"tcUrl" + string(endpoint) in connect
     publish = commands.split(string("publish"), 1)[1]
-    assert string("nested/room?sign=A+B+C") + string("live") in publish[:100]
+    assert string("room?sign=ABC" if full else "nested/room?sign=A+B+C") + string("live") in publish[:100]
 
 
 with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
     embedded = "--embedded" in sys.argv
+    full = "--worker" in sys.argv
     program = Path("target", "release" if embedded else "debug",
                    "rtmp-check.exe" if os.name == "nt" else "rtmp-check").resolve()
     env = os.environ.copy()
@@ -85,10 +100,18 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
         port.bind(("127.0.0.1", 0))
         receiver_address = port.getsockname()
     url = f"rtmp://127.0.0.1:{receiver_address[1]}/live/room"
-    with subprocess.Popen([str(program), "check", endpoint, "--stream-key", "nested/room?sign=A%2BB+C", "--yes",
-                           "--allow-push-original", "--input", str(clip),
-                           "--json", "-"], stdout=subprocess.PIPE, env=env,
+    command = [str(program), "check", endpoint, "--stream-key", "nested/room?sign=A%2BB+C", "--yes",
+               "--allow-push-original", "--input", str(clip), "--json", "-"]
+    if full:
+        command = [str(program), "--diagnostic-worker"]
+        endpoint = endpoint.split("?")[0]
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
                           cwd=scratch if embedded else None) as cli:
+        if full:
+            request = dict(url=endpoint+"/room?sign=ABC", original=True, confirmed=True, input=str(clip))
+            cli.stdin.write(json.dumps(request).encode())
+        cli.stdin.close()
+        cli.stdin = None
         listener.accept()[0].close()
         with listener.accept()[0] as conn:
             conn.settimeout(5)
@@ -103,16 +126,22 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
                     read_exact(conn, 1536)
                     capture = relay_publish(listener, receiver_address)
                     report = json.loads(cli.communicate(timeout=25)[0])
-                    assert report["stream_name"] == "***"
+                    assert report["stream_name"] == ("room" if full else "***")
                     assert all(s not in str(report) for s in ["nested/room", "token=ABC", "sign=A"])
                     assert report["checks"][3]["status"] == "PASS", report
-                    verify_publish(capture, endpoint)
+                    detail = next(e for e in report["evidence"] if e["type"]=="ffmpeg")
+                    assert detail["complete"] and detail["frames"] == 75 and detail["source"] == "test-card", detail
+                    assert 2900 <= detail["elapsed_ms"] <= 3100
+                    assert [e["protocol"] for e in report["evidence"] if e["type"]=="route"] == ["icmp","tcp","udp"]
+                    verify_publish(capture, endpoint, full)
                     assert report["overall"] == "PASS_WITH_WARNINGS", report
                     assert "MEDIA_NO_AUDIO" in report["warning_codes"]
                     assert cli.returncode == 0
                     receiver.wait(5)
                     assert (Path(tmp)/"out.flv").stat().st_size > 1024
-                    info = json.loads(subprocess.check_output([ffprobe, "-v", "error", "-show_streams", "-of", "json", str(Path(tmp)/"out.flv")]))
+                    info = json.loads(subprocess.check_output([ffprobe, "-v", "error", "-count_frames", "-show_streams", "-of", "json", str(Path(tmp)/"out.flv")]))
+                    video = next(s for s in info["streams"] if s["codec_type"] == "video")
+                    assert (video["width"],video["height"],int(video["nb_read_frames"])) == (640,360,75), video
                     assert {"h264","aac"} <= {s["codec_name"] for s in info["streams"]}
                     subprocess.run([ffmpeg, "-v", "error", "-xerror", "-i", str(Path(tmp)/"out.flv"), "-f", "null", "-"], check=True)
                     if embedded:
@@ -120,3 +149,7 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
                     print("Loopback publish and media check passed")
                 finally:
                     receiver.kill()
+
+# Also cover the real desktop worker boundary and a full signed URL.
+if not full:
+    subprocess.run([sys.executable, __file__, *sys.argv[1:], "--worker"], check=True)

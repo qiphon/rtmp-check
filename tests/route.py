@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 
 
-def check(path, *args):
+def routes(path, *args):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -20,7 +20,13 @@ def check(path, *args):
     report = json.loads(result.stdout)
     assert report["failure_code"] == "CLOSED_UNVERIFIED"
     assert "private" not in str(report)
-    return next(x for x in report["evidence"] if x["type"] == "route")
+    return [x for x in report["evidence"] if x["type"] == "route"]
+
+
+def check(path, *args):
+    result = routes(path, *args)
+    assert len(result) == 1
+    return result[0]
 
 
 with tempfile.TemporaryDirectory() as d:
@@ -29,7 +35,10 @@ with tempfile.TemporaryDirectory() as d:
 import sys
 assert sys.argv[-1]=='127.0.0.1'
 assert all('secret' not in a and 'private' not in a for a in sys.argv)
-assert '--tcp' in sys.argv and '--port' in sys.argv
+if '--tcp' in sys.argv or '--udp' in sys.argv:
+    assert '--port' in sys.argv
+else:
+    assert '--port' not in sys.argv
 assert '--mtr' in sys.argv and '5' in sys.argv
 assert 'disable-geoip' in sys.argv
 print("1|*||||||||||")
@@ -37,6 +46,11 @@ for t in (1,2,3,4):
     print(f"1|127.0.0.1||{t}||||||||")
 """)
     exe.chmod(0o700)
+    results = routes(str(exe))
+    assert [r["protocol"] for r in results] == ["icmp", "tcp", "udp"]
+    assert all(r["mtr"] and r["engine"] == "NextTrace" and r["reached"] for r in results)
+    assert not routes(str(exe), "--trace", "off")
+    assert check(str(exe), "--trace-index", "2")["status"] == "UNAVAILABLE"
     route = check(str(exe), "--mtr", "--trace", "tcp")
     assert route["engine"] == "NextTrace" and route["reached"], route
     assert route["hops"][0]["loss_pct"] == 20

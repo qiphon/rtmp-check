@@ -192,7 +192,69 @@ async fn collect(mut cmd: Command, native: bool, rows: &mut Rows) -> Result<(), 
         Err("failed")
     }
 }
-pub(super) async fn run(ip: SocketAddr, o: &Options) -> Value {
+pub(super) async fn batch(ips: &[SocketAddr], o: &Options) -> Vec<Value> {
+    use futures::{stream, StreamExt};
+    let protocols: &[&str] = match o.trace.as_str() {
+        "all" => &["icmp", "tcp", "udp"],
+        "tcp" => &["tcp"],
+        "udp" => &["udp"],
+        "icmp" => &["icmp"],
+        _ => return vec![],
+    };
+    let targets = match o.trace_index {
+        0 => ips,
+        n if n <= ips.len() => &ips[n - 1..n],
+        _ => {
+            return vec![
+                json!({"stage":"B","type":"route","status":"UNAVAILABLE","detail":"所选地址序号超出已探测范围","hops":[]}),
+            ]
+        }
+    };
+    // At most four DNS records × three protocols by default. Keep the same
+    // concurrency ceiling even if a local CLI caller increases max_ips.
+    let mut jobs = Vec::new();
+    for &addr in targets {
+        for &protocol in protocols {
+            jobs.push(async move {
+                let opts = Options {
+                    trace: protocol.into(),
+                    mtr: o.mtr,
+                    rdns: o.rdns,
+                    mmdb: o.mmdb.clone(),
+                    online_geo: o.online_geo,
+                    nexttrace_path: o.nexttrace_path.clone(),
+                    ..Default::default()
+                };
+                run(addr, &opts).await
+            });
+        }
+    }
+    stream::iter(jobs).buffered(12).collect().await
+}
+
+// No traceroute helper is necessary for an endpoint-only UDP observation.
+// A successful send alone does not imply an open port.
+async fn udp_endpoint(addr: SocketAddr) -> &'static str {
+    let observe = async {
+        let bind = if addr.is_ipv4() {
+            "0.0.0.0:0"
+        } else {
+            "[::]:0"
+        };
+        let socket = tokio::net::UdpSocket::bind(bind).await?;
+        socket.connect(addr).await?;
+        socket.send(&[]).await?;
+        socket.recv(&mut [0; 32]).await
+    };
+    match timeout(Duration::from_millis(900), observe).await {
+        Ok(Ok(_)) => "已收到 UDP 响应",
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::ConnectionRefused => "UDP 端口拒绝",
+        Ok(Err(_)) => "无法检测 UDP 端口",
+        Err(_) => "UDP 无响应，端口状态未知",
+    }
+}
+
+async fn run(ip: SocketAddr, o: &Options) -> Value {
     let mut rows = Rows::new();
     let mut engine = "NextTrace";
     let result = timeout(sec(13), async {
@@ -219,6 +281,13 @@ pub(super) async fn run(ip: SocketAddr, o: &Options) -> Value {
         Err(_) => "工具运行失败，请检查版本、权限及 Windows Npcap",
         Ok(()) if !reached => "未观察到终点应答，不能据此判定推流被拦截",
         Ok(()) => "已观察到终点应答",
+    };
+    let detail = if hops.is_empty() && o.trace == "udp" {
+        format!("{}。仅检测终点，{detail}", udp_endpoint(ip).await)
+    } else if hops.is_empty() && o.trace == "tcp" {
+        format!("终点详见 TCP 可达性。{detail}")
+    } else {
+        detail.to_owned()
     };
     json!({"stage":"B","type":"route","target":ip,"protocol":o.trace,"engine":engine,"mtr":o.mtr,
  "status":if result.is_ok(){"OK"}else if hops.is_empty(){"UNAVAILABLE"}else{"PARTIAL"},

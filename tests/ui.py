@@ -1,8 +1,9 @@
 """Run with Playwright and system Chromium. Stub only the native IPC boundary."""
 from pathlib import Path
+from shutil import which
 from playwright.sync_api import sync_playwright
 with sync_playwright() as p:
-    browser = p.chromium.launch(channel="chrome")
+    browser = p.chromium.launch(executable_path=which("google-chrome") or which("chromium"))
     page = browser.new_page(viewport={"width": 1060, "height": 790})
     errors = []
     page.on("pageerror",lambda e:errors.append(str(e)))
@@ -21,9 +22,11 @@ with sync_playwright() as p:
       return {checks:[{},{},{status:"PASS"},{status:"SKIP"}],overall:"INCONCLUSIVE",
       confidence:"low",warning_codes:["PUSH_NOT_EXECUTED"],
       suggestion:"mock",side_effects_notice:"mock",
-      evidence:args.network.trace?[{type:"route",engine:"NextTrace",protocol:"tcp",target:"127.0.0.1:1935",
+      evidence:args.network.trace?["127.0.0.1:1935","[::1]:1935"].flatMap(target=>
+        (args.network.trace==="all"?["icmp","tcp","udp"]:[args.network.trace]).map(protocol=>({
+      type:"route",engine:"NextTrace",protocol,target,status:"OK",reached:true,
       detail:"loopback",hops:[{ttl:1,addresses:["127.0.0.1"],nodes:{"127.0.0.1":{ptr:"<test>"}},
-      received:4,sent:5,loss_pct:20,avg_ms:1,min_ms:0.5,max_ms:2,stddev_ms:0.3}]}]:[]}
+      received:4,sent:5,loss_pct:20,avg_ms:1,min_ms:0.5,max_ms:2,stddev_ms:0.3}]}))):[]}
     }}}""")
     page.goto(Path("ui/index.html").resolve().as_uri())
     assert page.locator("#stages>div").count()==6, errors
@@ -35,6 +38,11 @@ with sync_playwright() as p:
     assert "链路通过 · 未执行推流" in page.inner_text("#status")
     assert not page.evaluate("calls[0].args.confirmed")
     assert page.evaluate("calls[0].args.url==='localhost' && calls[0].args.stream_key===null")
+    assert page.input_value("#mode")=="auto"
+    assert page.evaluate("calls[0].args.network.trace==='all' && calls[0].args.network.trace_index===0 && calls[0].args.network.mtr && calls[0].args.network.rdns && !calls[0].args.network.online_geo")
+    assert page.locator("#routes button").count()==6
+    page.locator("#routes button").last.click()
+    assert "UDP" in page.inner_text("#pathSummary") and "[::1]" in page.inner_text("#pathSummary")
     page.select_option("#mode","original")
     page.click("#run")
     assert not page.is_visible("dialog")
@@ -50,7 +58,7 @@ with sync_playwright() as p:
     assert page.evaluate("calls[1].args.stream_key==='room?sign=a%2Bb'")
     page.click("#save")
     assert page.evaluate("calls[2].name")=="export_report"
-    assert not page.is_visible("#path")
+    assert page.is_visible("#path")
     page.select_option("#mode","safe")
     page.click("#network summary")
     page.select_option("#trace","tcp")
@@ -70,21 +78,36 @@ with sync_playwright() as p:
     page.evaluate("window.failCheck=false")
     page.click("#run")
     page.wait_for_selector("#save:enabled")
+    page.select_option("#mode","auto")
     before = page.evaluate("calls.length")
-    page.click("#publish")
+    page.click("#run")
     assert page.is_visible("dialog") and "OBS" in page.inner_text("#risk")
     page.click("#cancel")
     assert page.evaluate("calls.length") == before
-    page.click("#publish")
+    page.click("#run")
     page.click("#confirm")
     page.wait_for_selector("#save:enabled")
     assert page.evaluate("calls.at(-1).args.confirmed && calls.at(-1).args.original")
     assert page.evaluate("calls.at(-1).args.stream_key==='room?sign=a%2Bb'")
-    assert page.input_value("#mode") == "safe"
+    assert page.input_value("#mode") == "auto"
+    page.fill("#streamKey","")
+    page.fill("#url","rtmp://localhost/live/room?sign=xyz")
+    page.press("#url","Enter")
+    page.click("#linkOnly")
+    page.wait_for_selector("#save:enabled")
+    assert page.evaluate("!calls.at(-1).args.confirmed && !calls.at(-1).args.original")
     page.click("#run")
+    page.click("#confirm")
+    page.wait_for_selector("#save:enabled")
+    assert page.evaluate("calls.at(-1).args.confirmed && calls.at(-1).args.original")
+    page.select_option("#mode","safe")
+    page.select_option("#trace","")
+    page.click("#run")
+    page.wait_for_selector("#save:enabled")
+    assert not page.is_visible("#path")
     assert page.evaluate("!calls.at(-1).args.confirmed && !calls.at(-1).args.original")
     page.select_option("#mode","test")
-    assert not page.is_visible("#publish")
+    assert not page.is_visible("#keyRow")
     assert page.is_visible("#test")
     for w in [720,1060]:
         page.set_viewport_size({"width":w,"height":700})

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+  <rect width="640" height="360" fill="#11292f"/>
+  <rect x="24" y="24" width="592" height="312" rx="12" fill="#14343b" stroke="#436367"/>
+  <path d="M48 83H592 M48 270H592" stroke="#436367"/>
+  <g fill="#eafbf6" font-family="DejaVu Sans" font-weight="bold">
+    <text x="48" y="62" font-size="18">RTMP CHECK</text>
+    <text x="320" y="222" font-size="34" text-anchor="middle">TEST STREAM</text>
+  </g>
+  <path d="M278 139v8m14-19v30m14-40v50m14-60v70m14-60v50m14-40v30m14-19v8" stroke="#69f2c4" stroke-width="8" stroke-linecap="round"/>
+  <g fill="#ade0d3" font-size="14" font-family="DejaVu Sans Mono">
+    <text x="592" y="61" text-anchor="end">640 x 360 / 25 FPS</text>
+    <text x="48" y="307">H.264  +  AAC</text>
+  </g>
+  <path d="M400 302h32" stroke="#ffffff" stroke-width="14"/>
+  <path d="M432 302h32" stroke="#ffe771" stroke-width="14"/>
+  <path d="M464 302h32" stroke="#58e1f3" stroke-width="14"/>
+  <path d="M496 302h32" stroke="#69f2c4" stroke-width="14"/>
+  <path d="M528 302h32" stroke="#e995fa" stroke-width="14"/>
+  <path d="M560 302h32" stroke="#ff796d" stroke-width="14"/>
+</svg>

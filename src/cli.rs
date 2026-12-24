@@ -16,7 +16,7 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
     let command = args.next().unwrap_or_default();
     if !matches!(command.as_str(), "rules" | "check" | "serve") {
-        println!("rtmp-check check URL [--stream-key KEY] [--dry-run | --no-push | --test-url URL | --test-stream NAME | --allow-push-original] [--yes] [--input FILE] [--json PATH|-] [--config FILE] [--trace icmp|tcp|udp] [--mtr] [--trace-index N] [--resolver IP|https://...] [--rdns] [--online-geo | --mmdb FILE]\nrtmp-check rules list|reload|rollback [--rules FILE]\nrtmp-check serve");
+        println!("rtmp-check check URL [--stream-key KEY] [--dry-run | --no-push | --test-url URL | --test-stream NAME | --allow-push-original] [--yes] [--input FILE] [--json PATH|-] [--config FILE] [--trace all|icmp|tcp|udp|off] [--mtr] [--trace-index N] [--resolver IP|https://...] [--rdns] [--online-geo | --mmdb FILE]\nrtmp-check rules list|reload|rollback [--rules FILE]\nrtmp-check serve");
         return Ok(2);
     }
     let mut data = json!({});
@@ -104,12 +104,28 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
         .ok_or("配置格式错误")?
         .extend(data.as_object().unwrap().clone());
     config["yes"] = json!(data["yes"] == true);
+    if config["trace"].is_null() {
+        config["trace"] = json!("all");
+    }
+    if config["trace"] == "all" {
+        for (key, default) in [
+            ("trace_index", json!(0)),
+            ("mtr", json!(true)),
+            ("rdns", json!(true)),
+        ] {
+            if config[key].is_null() {
+                config[key] = default;
+            }
+        }
+    }
     let mut o: Options = serde_json::from_value(config).map_err(|_| "配置或参数错误")?;
     if o.mtr && o.trace.is_empty() {
         o.trace = "icmp".into()
     }
-    if !matches!(o.trace.as_str(), "" | "tcp" | "udp" | "icmp")
-        || o.trace_index == 0
+    if o.trace == "off" {
+        o.trace.clear();
+    }
+    if !matches!(o.trace.as_str(), "" | "all" | "tcp" | "udp" | "icmp")
         || o.mmdb.is_some() && o.online_geo
     {
         return Err("追踪参数无效".into());
