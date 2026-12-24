@@ -81,6 +81,10 @@ fn execute() -> Result<(), &'static str> {
     Ok(())
 }
 pub fn run() -> i32 {
+    // A desktop parent already reset the files and recorded CHECK_STARTED.
+    if std::env::args_os().nth(2).as_deref() != Some(std::ffi::OsStr::new("--log-initialized")) {
+        logbook::begin_check();
+    }
     match std::thread::Builder::new()
         .name("diagnosis".into())
         .stack_size(16 * 1024 * 1024)
@@ -107,6 +111,7 @@ pub async fn launch(request: Request) -> Result<serde_json::Value, &'static str>
         io::AsyncWriteExt,
         time::{timeout, Duration},
     };
+    logbook::begin_check();
     let data = serde_json::to_vec(&request).map_err(|_| "BAD_REQUEST")?;
     if data.len() as u64 > LIMIT {
         return Err("REQUEST_TOO_LARGE");
@@ -115,7 +120,7 @@ pub async fn launch(request: Request) -> Result<serde_json::Value, &'static str>
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
     let mut child = cmd
-        .arg("--diagnostic-worker")
+        .args(["--diagnostic-worker", "--log-initialized"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

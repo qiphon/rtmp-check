@@ -12,6 +12,7 @@ xdotool windowfocus --sync "$win"
 # WebKit may still be initializing after the native window becomes visible.
 sleep 6
 for n in 1 2; do
+  echo '{"event":{"code":"PREVIOUS_CHECK"}}' >> "$log"
   xdotool mousemove --window "$win" 240 178 click 1
   sleep 0.5
   xdotool key ctrl+a
@@ -36,14 +37,16 @@ for n in 1 2; do
   fi
   for attempt in {1..60}; do
     kill -0 "$pid"
-    if [[ $(grep -c CHECK_RETURNED "$log" || true) == "$n" ]]; then break; fi
+    if ! grep -q PREVIOUS_CHECK "$log" && grep -q CHECK_RETURNED "$log"; then break; fi
     sleep 0.25
   done
-  test "$(grep -c CHECK_RETURNED "$log")" = "$n"
+  if grep -q PREVIOUS_CHECK "$log"; then exit 1; fi
+  for event in CHECK_STARTED WORKER_START WORKER_FINISHED CHECK_RETURNED; do
+    test "$(grep -c "$event" "$log")" = 1
+  done
+  test "$(grep CLOSED_UNVERIFIED "$log" | grep -c '"stage":"B"')" -eq 1
   sleep 1
 done
-test "$(grep CLOSED_UNVERIFIED "$log" | grep -c '"stage":"B"')" -eq 2
-grep -q CLOSED_UNVERIFIED "$log"
 if [[ -n ${GITHUB_RUN_ID:-} ]]; then
   grep -Fx "READY $GITHUB_RUN_ID" "$XDG_STATE_HOME/ready"
 fi

@@ -24,7 +24,7 @@ Tauri 2 中文桌面诊断工具。桌面、命令行和受限 HTTP 服务共享
 
 ### 检查中断排查
 
-展开报告下方的「查看错误日志」，可刷新并查看最近 64 KiB。Windows 日志在 `%LOCALAPPDATA%\rtmp-check\logs\diagnostic.log`，Linux 默认在 `~/.local/state/rtmp-check/logs/diagnostic.log`，支持 XDG_STATE_HOME。约 1 MiB 轮换一次，保留上一份。仅记录时间、版本、进程号、阶段、状态码和异常位置等，不记录输入地址、文件路径或原始错误内容。
+展开报告下方的「查看错误日志」，可刷新并查看最近 64 KiB。Windows 日志在 `%LOCALAPPDATA%\rtmp-check\logs\diagnostic.log`，Linux 默认在 `~/.local/state/rtmp-check/logs/diagnostic.log`，支持 XDG_STATE_HOME。桌面端和命令行每次开始检查时会清除上次的诊断日志和轮换备份，只保留本次记录。取消确认不会清除日志，已导出的报告不受影响。单次检查日志达到约 1 MiB 时轮换一次。仅记录时间、版本、进程号、阶段、状态码和异常位置等，不记录输入地址、文件路径或原始错误内容。
 
 桌面检查使用同一可执行文件的独立子进程，参数通过标准输入传递。CHECK_STARTED 的 value 对应子进程 PID，可用来定位其各阶段记录。WORKER_EXIT 的 value 是退出码，Linux 信号另记 WORKER_SIGNAL。诊断的 40 秒总超时之外，桌面还设有 45 秒子进程等待上限。
 

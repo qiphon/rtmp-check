@@ -13,12 +13,16 @@ with sync_playwright() as p:
       if(name==='check_update')return window.available||null
       if(name==='update_progress')return 4096
       if(name==='install_update'){window.installed=args.build;throw '校验失败'}
-      if(name==='logs')return 'WORKER_EXIT'
+      if(name==='logs'){
+        if(window.delayLogs)return new Promise(resolve=>window.oldLogs=resolve)
+        return window.failCheck?'WORKER_EXIT':'CHECK_RETURNED'
+      }
       if(name==='ui_error')return
       if(name==='check')args=args.request
       window.calls.push({name,args})
       if(name==='export_report')return
-      if(window.failCheck)throw 'WORKER_EXIT' 
+      if(window.failCheck)throw 'WORKER_EXIT'
+      if(window.delayCheck)await new Promise(resolve=>window.finishCheck=resolve)
       return {checks:[{},{},{status:"PASS"},{status:"SKIP"}],overall:"INCONCLUSIVE",
       confidence:"low",warning_codes:["PUSH_NOT_EXECUTED"],
       suggestion:"mock",side_effects_notice:"mock",
@@ -75,15 +79,25 @@ with sync_playwright() as p:
     page.click("#logPanel summary")
     page.wait_for_function("document.getElementById('logText').textContent === 'WORKER_EXIT'")
     assert page.inner_text("#logText")=="WORKER_EXIT"
-    page.evaluate("window.failCheck=false")
+    assert page.text_content("#proof pre") == ""
+    page.evaluate("window.delayLogs=true")
+    page.click("#refreshLogs")
+    page.evaluate("window.delayLogs=false; window.failCheck=false; window.delayCheck=true")
     page.click("#run")
+    page.wait_for_function("!!window.finishCheck")
+    assert page.text_content("#logText") == "" and page.is_disabled("#refreshLogs")
+    page.evaluate("window.delayCheck=false; window.finishCheck()")
     page.wait_for_selector("#save:enabled")
+    page.wait_for_function("document.getElementById('logText').textContent === 'CHECK_RETURNED'")
+    page.evaluate("window.oldLogs('STALE_LOG')")
+    assert page.text_content("#logText") == "CHECK_RETURNED"
     page.select_option("#mode","auto")
     before = page.evaluate("calls.length")
     page.click("#run")
     assert page.is_visible("dialog") and "OBS" in page.inner_text("#risk")
     page.click("#cancel")
     assert page.evaluate("calls.length") == before
+    assert page.text_content("#logText") == "CHECK_RETURNED"
     page.click("#run")
     page.click("#confirm")
     page.wait_for_selector("#save:enabled")

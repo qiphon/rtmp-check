@@ -5,6 +5,22 @@ use std::{
     io::{self, Write},
     path::PathBuf,
 };
+const CURRENT: &str = "diagnostic.log";
+const PREVIOUS: &str = "diagnostic.previous.log";
+
+/// Reset only the local diagnostic files, never exported reports or audit logs.
+pub fn begin_check() {
+    if let Some(dir) = directory() {
+        for name in [PREVIOUS, CURRENT] {
+            if let Err(err) = fs::remove_file(dir.join(name)) {
+                if err.kind() != io::ErrorKind::NotFound {
+                    eprintln!("无法清理旧诊断日志 {name}，请检查日志目录权限。");
+                }
+            }
+        }
+    }
+}
+
 fn directory() -> Option<PathBuf> {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
@@ -20,9 +36,9 @@ fn directory() -> Option<PathBuf> {
 fn write(value: serde_json::Value) -> io::Result<()> {
     let dir = directory().ok_or(io::ErrorKind::NotFound)?;
     fs::create_dir_all(&dir)?;
-    let path = dir.join("diagnostic.log");
+    let path = dir.join(CURRENT);
     if fs::metadata(&path).is_ok_and(|m| m.len() >= 1024 * 1024) {
-        let backup = dir.join("diagnostic.previous.log");
+        let backup = dir.join(PREVIOUS);
         let _ = fs::remove_file(&backup);
         let _ = fs::rename(&path, backup);
     }
@@ -62,7 +78,7 @@ pub fn install() {
 #[cfg(feature = "desktop")]
 pub fn recent() -> Result<String, ()> {
     use std::io::{Read, Seek, SeekFrom};
-    let path = directory().ok_or(())?.join("diagnostic.log");
+    let path = directory().ok_or(())?.join(CURRENT);
     let mut file = fs::File::open(&path).map_err(|_| ())?;
     let size = file.metadata().map_err(|_| ())?.len();
     file.seek(SeekFrom::Start(size.saturating_sub(65536)))

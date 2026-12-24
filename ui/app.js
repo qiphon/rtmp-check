@@ -2,6 +2,7 @@ const $ = id => document.getElementById(id)
 const labels = ['地址预检','网络可达性','协议握手','业务推流','媒体校验','服务端诊断']
 const names = {PASS:'通过',FAIL:'失败',SKIP:'跳过',WARN:'告警',INCONCLUSIVE:'尚未验证',PASS_WITH_WARNINGS:'通过，有告警'}
 let report
+let logRequest=0
 function render(checks = []) {
   $('stages').replaceChildren(...labels.map((label,i)=>{
     const item = checks[i]
@@ -70,6 +71,11 @@ document.querySelector('form').onsubmit=async e=>{
   }
   const controls=[...e.target.elements]
   controls.forEach(el=>el.disabled=true)
+  logRequest++
+  $('refreshLogs').disabled=true
+  $('logText').textContent=''
+  report=undefined
+  document.querySelector('#proof pre').textContent=''
   $('save').disabled=true
   $('save').textContent='导出 JSON ↓'
   $('proof').hidden=true
@@ -101,7 +107,12 @@ document.querySelector('form').onsubmit=async e=>{
     const code=typeof error==='string'&&/^[A-Z_]{2,40}$/.test(error)?error:'CHECK_ERROR'
     $('status').textContent='诊断未完成'
     $('advice').textContent='检查中断（'+code+'）。可直接重试，或展开下方错误日志查看详情。'
-  }finally{if($('logPanel').open)refreshLogs();controls.forEach(el=>el.disabled=false);networkControls()}
+  }finally{
+    $('refreshLogs').disabled=false
+    if($('logPanel').open)refreshLogs()
+    controls.forEach(el=>el.disabled=false)
+    networkControls()
+  }
 }
 $('save').onclick=async()=>{
   try{
@@ -203,11 +214,16 @@ function logError(kind){
 window.addEventListener('error',()=>logError('script'))
 window.addEventListener('unhandledrejection',()=>logError('promise'))
 async function refreshLogs(){
+  if($('refreshLogs').disabled)return
+  const request=++logRequest
   const panel=$('logText')
+  let text
   try{
-    panel.textContent=await window.__TAURI__.core.invoke('logs')
-    panel.scrollTop=panel.scrollHeight
-  }catch{panel.textContent='无法读取日志，请检查本地日志目录权限。'}
+    text=await window.__TAURI__.core.invoke('logs')
+  }catch{text='无法读取日志，请检查本地日志目录权限。'}
+  if(request!==logRequest)return
+  panel.textContent=text
+  panel.scrollTop=panel.scrollHeight
 }
 $('logPanel').ontoggle=()=>{if($('logPanel').open)refreshLogs()}
 $('refreshLogs').onclick=refreshLogs

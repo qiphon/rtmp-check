@@ -148,6 +148,7 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
         io::stdin().read_line(&mut line)?;
         o.yes = line.trim() == "YES";
     }
+    logbook::begin_check();
     let r = diagnose(o, &current).await;
     if let Some(p) = file {
         let s = serde_json::to_string_pretty(&r)?;
