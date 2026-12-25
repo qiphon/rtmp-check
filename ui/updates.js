@@ -54,13 +54,13 @@
   install.onclick = async () => {
     if (installing || checking) return
     if (!pending) return check(true)
-    if ($('run').disabled || dialog.open) {
+    if ($('run').disabled || !$('stopBatch').hidden || document.querySelector('dialog[open]')) {
       show('诊断进行中', '请在诊断完成后再升级。', '下载并升级')
       return
     }
     installing = true
     button.disabled = later.disabled = $('run').disabled = true
-    document.querySelector('form').inert = true
+    document.querySelector('main').inert = true
     show('正在下载 ' + pending.tag, '准备下载，请保持应用打开。')
     bar.hidden = false
     bar.value = 0
@@ -79,7 +79,7 @@
       show('升级完成', '新版已启动，正在关闭此窗口。')
     } catch (err) {
       button.disabled = later.disabled = $('run').disabled = false
-      document.querySelector('form').inert = false
+      document.querySelector('main').inert = false
       show('升级失败', typeof err === 'string' ? err : '请检查网络和程序目录权限。', '重新下载')
     } finally {
       clearInterval(timer)

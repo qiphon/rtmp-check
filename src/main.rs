@@ -2,6 +2,8 @@
     all(windows, feature = "desktop", not(debug_assertions)),
     windows_subsystem = "windows"
 )]
+#[cfg(any(feature = "desktop", test))]
+mod batch;
 mod cli;
 #[cfg(any(feature = "desktop", test))]
 mod update;
@@ -85,8 +87,12 @@ fn desktop() {
     logbook::event("DESKTOP_START", None);
     tauri::Builder::default()
         .manage(update::Updater::default())
+        .manage(batch::Active::default())
         .invoke_handler(tauri::generate_handler![
             check,
+            batch::preview_http,
+            batch::run_http,
+            batch::cancel_http,
             export_report,
             logs,
             ui_error,

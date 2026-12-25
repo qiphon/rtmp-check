@@ -72,3 +72,36 @@ progress{display:block;width:100%;height:5px;accent-color:#087761}
 #pathSummary{font-weight:600}
 #path summary{cursor:pointer}
 dialog .row{flex-wrap:wrap;gap:8px}
+
+[role=tablist]{display:flex;background:#eff4f5;border-radius:9px;padding:3px;gap:3px}
+[role=tab]{background:none;border:0;padding:4px 12px;font-weight:500;color:#597078;font-size:13px}
+[role=tab][aria-selected=true]{background:white;color:#076a51;box-shadow:0 1px 4px #133a3920;font-weight:650}
+#curls{display:block;resize:vertical;width:100%;min-height:125px;margin:12px 0 8px;border:1px solid #cfdcde;background:#f8fafb;border-radius:10px;padding:14px;color:#163940;font:13px/1.55 monospace;white-space:pre;overflow:auto}
+#curls:focus{outline:2px solid #149778}
+#clearBatch,#saveBatch{padding:5px 10px;font-size:13px}
+#pasteHint,#parseInfo,.caption,#batchExport{font-size:13px;margin-top:8px}
+#parseInfo.invalid{color:#ad381d}
+.batchOptions{margin-top:16px;flex-wrap:wrap}
+.batchOptions input{width:65px;padding:6px 8px}
+.batchOptions label{font-size:13px;font-weight:500}
+#startBatch,#stopBatch,#saveBatch{margin-left:auto}
+#startBatch,#sendBatch{background:#087761;color:white;border-color:transparent;padding:9px 20px}
+#startBatch[hidden],#stopBatch[hidden]{display:none}
+#stopBatch,#writeOption{color:#aa351b}
+#httpConfirm{max-width:min(490px,94vw)}
+#httpConfirm .row{justify-content:flex-end;margin-top:15px}
+#targets{max-height:28vh;overflow:auto;padding-left:20px;overflow-wrap:anywhere}
+#requestTotal{margin-top:12px;color:#153b39;font-weight:600}
+#writeOption{white-space:normal}
+#writeOption input{width:auto;accent-color:#ad381d}
+#batchAdvice{color:#35545a;margin:7px 0 0;padding-left:20px}
+#batchAdvice:empty{display:none}
+.batchTable{table-layout:fixed;min-width:550px}
+.batchTable th:first-child{width:48px}
+.batchTable th:nth-child(2){width:35%}
+.batchTable td{white-space:normal;overflow-wrap:anywhere}
+.batchTable td small{display:block;margin-top:3px;font-size:11px}
+.batchTable svg{width:100%;height:8px;background:#e9eff0;border-radius:5px}
+.batchTable .good{color:#077457;fill:#159b79}
+.batchTable .bad{color:#af371d;fill:#d06b4d}
+@media(max-width:810px){header{gap:8px;padding-inline:3%}header b{font-size:16px}[role=tab]{padding:5px 8px}#version{font-size:11px}}

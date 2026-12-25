@@ -140,5 +140,68 @@ with sync_playwright() as p:
     page.wait_for_function("window.installed==='123'")
     assert "校验失败" in page.inner_text("#updateMessage")
     assert page.is_enabled("#run")
+    # Exercise the complete tab flow while stubbing only Tauri's native commands.
+    page.evaluate("""() => {
+      const previous = window.__TAURI__.core.invoke
+      window.batches=[]
+      window.__TAURI__.core.invoke=async(name,args)=>{
+        const request={origin:'https://example.test',method:'GET',path:'/profile',read_only:true}
+        if(name==='preview_http'){
+          if(args.input==='bad')throw '第 1 条命令格式错误'
+          return [request,{...request,path:'/order',method:'POST',read_only:false},
+            {...request,path:'/<private>',credentials:true}]
+        }
+        if(name==='cancel_http'){ window.stopTest('已停止'); return }
+        if(name!=='run_http')return previous(name,args)
+        batches.push(args)
+        if(window.holdBatch)return new Promise((_,reject)=>window.stopTest=reject)
+        const s={start_ms:1,elapsed_ms:34,headers_ms:30,protocol:'HTTP/2.0',status:200}
+        return {serial:[s,null,s],parallel:[s,null,{...s,status:429}]}
+      }
+    }""")
+    page.click("#httpTab")
+    assert not page.is_visible("#rtmpPanel") and page.is_visible("#curls")
+    page.fill("#curls","bad")
+    page.wait_for_selector("#parseInfo.invalid")
+    assert page.is_disabled("#startBatch")
+    batch = "curl 'https://example.test/profile'\ncurl https://example.test/order -d x=1\ncurl 'https://example.test/private?token=secret'"
+    page.fill("#curls",batch)
+    page.wait_for_selector("#startBatch:enabled")
+    assert page.locator("#batchRows tr").count()==3
+    assert "默认跳过" in page.inner_text("#batchRows")
+    assert "secret" not in page.inner_text("#batchReport")
+    page.click("#startBatch")
+    assert not page.is_checked("#includeWrites") and "4 次" in page.inner_text("#requestTotal")
+    page.check("#includeWrites")
+    assert "6 次" in page.inner_text("#requestTotal")
+    page.click("#backBatch")
+    assert page.evaluate("batches.length===0")
+    page.click("#startBatch")
+    assert not page.is_checked("#includeWrites")
+    page.click("#sendBatch")
+    page.wait_for_selector("#saveBatch:enabled")
+    assert page.evaluate("!batches[0].writes && batches[0].concurrency===6")
+    assert "1 条请求仅在并发轮异常" in page.inner_text("#batchTitle")
+    assert "429" in page.inner_text("#batchAdvice") and "第 3 条" in page.inner_text("#batchAdvice")
+    assert "已跳过" in page.inner_text("#batchRows") and page.locator("#batchRows svg").count()==2
+    assert page.locator("#batchRows private").count()==0
+    page.click("#saveBatch")
+    assert page.evaluate("!calls.at(-1).args.data.includes('secret') && !calls.at(-1).args.data.includes('private')")
+    assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
+    page.evaluate("window.holdBatch=true")
+    page.select_option("#httpProtocol","http1")
+    page.fill("#parallelism","3")
+    page.click("#startBatch")
+    page.check("#includeWrites")
+    page.click("#sendBatch")
+    page.wait_for_selector("#stopBatch")
+    assert page.evaluate("batches[1].writes && batches[1].http1 && batches[1].concurrency===3")
+    page.click("#stopBatch")
+    page.wait_for_selector("#startBatch:visible")
+    assert "已停止" in page.inner_text("#batchStats")
+    page.click("#clearBatch")
+    assert not page.input_value("#curls") and not page.is_visible("#batchReport")
+    page.press("#httpTab","ArrowLeft")
+    assert page.is_visible("#rtmpPanel")
     assert not errors, errors
     browser.close()

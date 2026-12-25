@@ -1,14 +1,17 @@
 <!doctype html>
 <html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>RTMP Check</title><link rel="stylesheet" href="style.css">
-<header><svg width="34" height="34" viewBox="0 0 34 34"><rect width="34" height="34" rx="9" fill="#153b39"/><path d="M7 15v4m5-9v14m5-19v24m5-17v10m5-8v6" stroke="#6df3c9" stroke-width="2.8"/></svg><b>RTMP Check</b><span>推流链路诊断</span><small id="version">本机客户端</small><button id="updates" type="button" aria-controls="updatePanel">检查更新</button></header>
+<header><svg width="34" height="34" viewBox="0 0 34 34"><rect width="34" height="34" rx="9" fill="#153b39"/><path d="M7 15v4m5-9v14m5-19v24m5-17v10m5-8v6" stroke="#6df3c9" stroke-width="2.8"/></svg><b>RTMP Check</b><div role="tablist" aria-label="诊断工具">
+<button type="button" id="rtmpTab" role="tab" aria-selected="true" aria-controls="rtmpPanel">推流链路诊断</button>
+<button type="button" id="httpTab" role="tab" aria-selected="false" aria-controls="httpPanel" tabindex="-1">HTTP 批量诊断</button>
+</div><small id="version">本机客户端</small><button id="updates" type="button" aria-controls="updatePanel">检查更新</button></header>
 <aside id="updatePanel" hidden aria-live="polite">
   <strong id="updateTitle">检查更新</strong>
   <p id="updateMessage"></p>
   <progress id="download" max="100" value="0" hidden aria-label="更新下载进度"></progress>
   <div class="row"><button type="button" id="later">稍后</button><button type="button" id="upgrade" hidden>下载并升级</button></div>
 </aside>
-<main>
+<main><div id="rtmpPanel" role="tabpanel" aria-labelledby="rtmpTab">
 <form>
 <div class="row"><label for="url">推流地址</label><select id="mode" aria-label="检测范围"><option value="auto">自动检测</option><option value="safe">仅检查链路</option><option value="test">独立测试流</option><option value="original">原流推送 · 3 秒</option></select></div>
 <div class="row"><input autofocus id="url" type="text" required autocomplete="off" placeholder="域名、rtmp://host/live 或完整推流地址" spellcheck="false"><button id="run">一键检测 →</button></div>
@@ -46,6 +49,37 @@
 <p>仅记录本机运行状态和错误代码。分享日志前请检查目录中的用户名。</p>
 <button type="button" id="refreshLogs">刷新日志</button>
 <pre id="logText"></pre></details>
-</section></main>
+</section></div>
+<div id="httpPanel" role="tabpanel" aria-labelledby="httpTab" hidden>
+<section>
+<div class="row"><h2><label for="curls">批量请求</label></h2><small id="count">最多 100 条</small><button id="clearBatch" type="button">清空</button></div>
+<p id="pasteHint">在浏览器开发者工具的「网络」中选择「复制全部为 cURL（bash）」，一次粘贴到下方。每条命令可跨多行。</p>
+<textarea id="curls" rows="8" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="pasteHint" placeholder="curl 'https://api.example.com/profile'&#10;curl 'https://api.example.com/messages'"></textarea>
+<p id="parseInfo" role="status">粘贴后只做本地解析，不会自动发送。内容可能含登录凭据，用完请清空。</p>
+<div class="row batchOptions">
+<label>并发数 <input id="parallelism" type="number" min="2" max="16" value="6" required></label>
+<label>协议 <select id="httpProtocol"><option value="auto">自动协商</option><option value="http1">仅 HTTP/1.1</option></select></label>
+<button type="button" id="startBatch" disabled>开始对比 →</button>
+<button type="button" id="stopBatch" hidden>停止</button>
+</div>
+</section>
+<section id="batchReport" hidden>
+<div class="row"><h2>请求对比</h2><button type="button" id="saveBatch" disabled>导出脱敏 JSON ↓</button></div>
+<article aria-live="polite"><b id="batchTitle"></b><p id="batchStats"></p><ul id="batchAdvice"></ul></article>
+<div class="scroll"><table class="batchTable">
+<thead><tr><th>序号</th><th>请求</th><th>逐条</th><th>并发</th><th>并发时间线</th></tr></thead>
+<tbody id="batchRows"></tbody></table></div>
+<p class="caption">耗时依次为收到响应头和读完响应的时间。时间线从并发轮开始计算。仅判断 HTTP 传输与状态码，不解析业务响应内容。</p>
+<p class="caption">实际请求由桌面客户端发送，不模拟浏览器的跨域限制、缓存、自动预检或动态登录状态。</p>
+<p id="batchExport" role="status"></p>
+</section>
+</div></main>
 <dialog><h2>确认真实推流</h2><p id="risk"></p><div class="row"><button id="cancel" autofocus>取消</button><button id="linkOnly" type="button">仅测链路</button><button id="confirm">确认推流</button></div></dialog>
-<script src="app.js"></script><script src="updates.js"></script></html>
+<dialog id="httpConfirm" aria-labelledby="httpTitle">
+<h2 id="httpTitle">确认重放请求</h2>
+<p id="confirmText"></p><ul id="targets"></ul>
+<label id="writeOption" hidden><input type="checkbox" id="includeWrites"> 同时重放可能写入的请求，每条执行两次，可能重复提交或删除数据。</label>
+<p id="requestTotal"></p>
+<div class="row"><button id="backBatch" autofocus>取消</button><button id="sendBatch">确认发送</button></div>
+</dialog>
+<script src="app.js"></script><script src="batch.js"></script><script src="updates.js"></script></html>
