@@ -9,8 +9,13 @@ pub mod logbook;
 pub mod media;
 mod net;
 mod probes;
+mod publish;
 mod resolver;
 mod route;
+mod target;
+#[cfg(test)]
+use target::local_target;
+use target::{auth, parse, target, SplitPublish, Target};
 type Code = &'static str;
 fn sec(n: u64) -> Duration {
     Duration::from_secs(n)
@@ -45,6 +50,16 @@ pub struct Options {
     pub tcp_timeout: u64,
     pub max_ips: usize,
     pub handshake_timeout: u64,
+    pub stability: bool,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    pub reconnect: bool,
+    pub bind_ip: Option<std::net::IpAddr>,
+    pub ip_family: String,
+    pub username: Option<String>,
+    pub password: Option<String>,
     pub push_duration: u64,
     pub push_timeout: u64,
     pub ffmpeg_path: String,
@@ -91,6 +106,16 @@ impl Default for Options {
             tcp_timeout: 5,
             max_ips: 4,
             handshake_timeout: 5,
+            stability: false,
+            width: 1280,
+            height: 720,
+            fps: 30,
+            bitrate_kbps: 3000,
+            reconnect: false,
+            bind_ip: None,
+            ip_family: "auto".into(),
+            username: None,
+            password: None,
             push_duration: 8,
             push_timeout: 20,
             ffmpeg_path: "ffmpeg".into(),
@@ -112,244 +137,43 @@ impl Default for Options {
     }
 }
 impl Options {
+    fn valid_publish_settings(&self) -> bool {
+        matches!(self.ip_family.as_str(), "auto" | "ipv4" | "ipv6")
+            && self.bind_ip.is_none_or(|ip| self.accepts(ip))
+            && self.username.is_some() == self.password.is_some()
+            && !self.username.as_ref().is_some_and(|s| s.trim().is_empty())
+            && !self.password.as_ref().is_some_and(String::is_empty)
+            && !(self.allow_push_original
+                && (self.test_url.is_some() || self.test_stream.is_some()))
+            && (!self.reconnect || self.stability)
+            && (!self.stability
+                || (!self.allow_push_original
+                    && (self.test_url.is_some() || self.test_stream.is_some())
+                    && matches!((self.width, self.height), (1280, 720) | (1920, 1080))
+                    && matches!(self.fps, 30 | 60)
+                    && (500..=12000).contains(&self.bitrate_kbps)
+                    && (5..=60).contains(&self.push_duration)))
+    }
+    fn accepts(&self, ip: std::net::IpAddr) -> bool {
+        self.bind_ip
+            .is_none_or(|bind| bind.is_ipv4() == ip.is_ipv4())
+            && match self.ip_family.as_str() {
+                "ipv4" => ip.is_ipv4(),
+                "ipv6" => ip.is_ipv6(),
+                _ => true,
+            }
+    }
     pub fn wants_push(&self) -> bool {
         !self.dry_run
             && !self.no_push
             && (self.test_url.is_some() || self.test_stream.is_some() || self.allow_push_original)
     }
 }
-struct Target {
-    host: String,
-    port: u16,
-    secure: bool,
-    stream: String,
-    raw: String,
-    masked: String,
-    publish: Option<SplitPublish>,
-}
-// OBS passes the server URL to RTMP_SetupURL and the key to RTMP_AddStream.
-// Keep these separate even when both contain query parameters.
-struct SplitPublish {
-    tc_url: String,
-    app: String,
-    playpath: String,
-}
-impl Target {
-    fn display_stream(&self) -> &str {
-        if self.publish.is_some() {
-            "***"
-        } else {
-            &self.stream
-        }
-    }
-}
-fn parse(s: &str) -> Result<Target, Code> {
-    let target = parse_endpoint(s)?;
-    if target.stream.is_empty() {
-        return Err("URL_INVALID");
-    }
-    Ok(target)
-}
-fn parse_endpoint(s: &str) -> Result<Target, Code> {
-    let bad = "URL_INVALID";
-    if s.chars()
-        .any(|c| c.is_whitespace() || c.is_control() || c == '\\')
-        || !s.starts_with("rtmp://") && !s.starts_with("rtmps://")
-    {
-        return Err(bad);
-    }
-    let u = Url::parse(s).map_err(|_| bad)?;
-    let host = u.host_str().ok_or(bad)?.trim_matches(['[', ']']).to_owned();
-    let stream = if u.path().split('/').filter(|p| !p.is_empty()).count() >= 2 {
-        u.path().rsplit('/').next().unwrap_or_default().to_owned()
-    } else {
-        String::new()
-    };
-    if !u.username().is_empty()
-        || u.password().is_some()
-        || u.fragment().is_some()
-        || u.port() == Some(0)
-        || host.is_empty()
-    {
-        return Err(bad);
-    }
-    let secure = u.scheme() == "rtmps";
-    let mut masked = u.clone();
-    if u.query().is_some() {
-        masked.set_query(Some("***"))
-    }
-    Ok(Target {
-        host,
-        port: u.port().unwrap_or(if secure { 443 } else { 1935 }),
-        secure,
-        stream,
-        raw: s.into(),
-        masked: masked.to_string(),
-        publish: None,
-    })
-}
-// Keep signed paths and query bytes unchanged. Only local clients accept a bare host.
-fn local_target(address: &str, key: Option<&str>) -> Result<Target, Code> {
-    let address = address.trim();
-    let path = address.split('?').next().unwrap_or_default();
-    let raw = if path.contains("://") {
-        address.to_string()
-    } else {
-        format!("rtmp://{address}")
-    };
-    let base = parse_endpoint(&raw)?;
-    let Some(key) = key.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(base);
-    };
-    let (prefix, query) = raw.split_once('?').unwrap_or((&raw, ""));
-    let (tail, params) = key.split_once('?').unwrap_or((key, ""));
-    let tail = tail.trim_start_matches('/');
-    if tail.is_empty()
-        || tail.contains("://")
-        || tail.contains('#')
-        || tail.split('/').any(|part| {
-            let p = part.to_ascii_lowercase().replace("%2e", ".");
-            matches!(p.as_str(), "" | "." | "..")
-        })
-    {
-        return Err("URL_INVALID");
-    }
-    let server = prefix.trim_end_matches('/');
-    let (scheme, rest) = server.split_once("://").ok_or("URL_INVALID")?;
-    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let origin = format!("{scheme}://{authority}");
-    let (app, stream) = if path.is_empty() {
-        tail.split_once('/').unwrap_or(("live", tail))
-    } else {
-        (path, tail)
-    };
-    // Use a combined URL only for the existing path and expiry prechecks.
-    let mut joined = format!("{origin}/{app}/{stream}");
-    for value in [query, params].into_iter().filter(|v| !v.is_empty()) {
-        joined.push(if joined.contains('?') { '&' } else { '?' });
-        joined.push_str(value)
-    }
-    let mut t = parse(&joined)?;
-    let mut masked = Url::parse(&joined).map_err(|_| "URL_INVALID")?;
-    masked.set_path("/***");
-    if masked.query().is_some() {
-        masked.set_query(Some("***"))
-    }
-    t.masked = masked.to_string();
-    let app = if query.is_empty() {
-        app.to_owned()
-    } else {
-        format!("{app}?{query}")
-    };
-    let key = if params.is_empty() {
-        stream.to_owned()
-    } else {
-        format!("{stream}?{params}")
-    };
-    // Like OBS's RTMP_ParsePlaypath, decode once, leaving literal '+' intact.
-    let playpath = percent_encoding::percent_decode_str(&key)
-        .decode_utf8()
-        .map_err(|_| "URL_INVALID")?
-        .into_owned();
-    if playpath.chars().any(char::is_control) {
-        return Err("URL_INVALID");
-    }
-    t.publish = Some(SplitPublish {
-        tc_url: format!("{origin}/{app}"),
-        app,
-        playpath,
-    });
-    Ok(t)
-}
-fn target(o: &Options) -> Result<Target, Code> {
-    let original = local_target(&o.push_url, o.stream_key.as_deref())?;
-    let t = match (&o.test_url, &o.test_stream) {
-        (Some(s), None) => parse(s)?,
-        (None, Some(name))
-            if !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b))
-                && name != "."
-                && name != ".." =>
-        {
-            if original.stream.is_empty() {
-                return Err("URL_INVALID");
-            }
-            let key = o
-                .stream_key
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let source = key.unwrap_or(&original.raw);
-            let (path, q) = source.split_at(source.find('?').unwrap_or(source.len()));
-            let start = path.rfind('/').map_or(0, |i| i + 1);
-            let replacement = format!("{}{name}{q}", &path[..start]);
-            if key.is_some() {
-                local_target(&o.push_url, Some(&replacement))?
-            } else {
-                parse(&replacement)?
-            }
-        }
-        (None, None) => return Ok(original),
-        _ => return Err("URL_INVALID"),
-    };
-    let decode = |s: &str| {
-        url::form_urlencoded::parse(format!("s={s}").as_bytes())
-            .next()
-            .unwrap()
-            .1
-            .to_string()
-    };
-    if decode(&original.stream) == decode(&t.stream) && !o.allow_push_original && o.wants_push() {
-        return Err("URL_INVALID");
-    }
-    Ok(t)
-}
-fn auth(t: &Target, o: &Options) -> Result<String, Code> {
-    let u = Url::parse(&t.raw).map_err(|_| "URL_INVALID")?;
-    let params: std::collections::HashMap<_, _> = u.query_pairs().collect();
-    let tx = params.get("txTime");
-    if o.auth_profile == "tencent" || tx.is_some() || params.contains_key("txSecret") {
-        if params.get("txSecret").is_none_or(|x| x.is_empty()) || tx.is_none() {
-            return Err("AUTH_PARAM_MISSING");
-        }
-    } else if o.auth_profile != "auto"
-        && !params
-            .get(o.auth_profile.as_str())
-            .is_some_and(|v| !v.is_empty())
-    {
-        return Err("AUTH_PARAM_MISSING");
-    }
-    if let Some(s) = tx.or_else(|| params.get("expires")) {
-        let expiry = match o.tx_time_format.as_str() {
-            "iso8601" => chrono::DateTime::parse_from_rfc3339(s)
-                .ok()
-                .map(|x| x.timestamp()),
-            "hex" => i64::from_str_radix(s, 16).ok(),
-            "decimal" => s.parse().ok(),
-            _ if s.contains('T') => chrono::DateTime::parse_from_rfc3339(s)
-                .ok()
-                .map(|x| x.timestamp()),
-            _ if tx.is_some() && s.len() == 8 || s.bytes().any(|b| b.is_ascii_alphabetic()) => {
-                i64::from_str_radix(s, 16).ok()
-            }
-            _ => s.parse().ok(),
-        }
-        .ok_or("AUTH_PARAM_MISSING")?;
-        let left = expiry.saturating_sub(chrono::Utc::now().timestamp());
-        if left < -o.clock_skew_seconds.max(0) {
-            return Err("AUTH_EXPIRED");
-        }
-        return Ok(format!("按本机时钟剩余 {left} 秒，未验证签名真伪"));
-    }
-    Ok("地址格式通过，未验证签名真伪".into())
-}
-
 pub fn registry() -> Value {
     serde_json::from_str(include_str!("../codes.json")).unwrap()
 }
 struct Report {
+    publish: Option<publish::Stats>,
     v: Value,
     probes: Value,
 }
@@ -397,6 +221,41 @@ impl Report {
             a.push(json!(c))
         }
     }
+    fn record_server(&mut self, sample: Option<Value>, sending: bool) {
+        if let Some(mut data) = sample {
+            let active = data["active"] == true;
+            data["during_publish"] = json!(sending);
+            self.ev(data);
+            if !sending {
+                self.pass(
+                    "F",
+                    if active {
+                        "独立查询时流在线，未验证本次推送"
+                    } else {
+                        "独立查询时流不在线，未执行推送"
+                    },
+                );
+            } else if active {
+                self.pass("F", "发送期间服务端报告流在线");
+            } else {
+                self.warn("SERVER_INACTIVE");
+                self.check(
+                    "F",
+                    "WARN",
+                    Some("SERVER_INACTIVE"),
+                    "发送期间未观察到流在线，请检查收流状态和接口延迟",
+                );
+            }
+        } else {
+            self.warn("SERVER_DIAG_UNAVAILABLE");
+            self.check(
+                "F",
+                "WARN",
+                Some("SERVER_DIAG_UNAVAILABLE"),
+                "未获取有效的服务端状态",
+            );
+        }
+    }
     fn finish(mut self) -> Value {
         let reg = registry();
         let v = &mut self.v;
@@ -423,7 +282,7 @@ impl Report {
             }
         }
         v["capability"]["skipped_checks"] = json!(skipped);
-        let passed = v["checks"][3]["status"] == "PASS";
+        let passed = matches!(v["checks"][3]["status"].as_str(), Some("PASS" | "WARN"));
         let warned = v["warning_codes"] != json!([]);
         let uncertain =
             matches!(code.as_str(), "UNKNOWN" | "DIAG_TIMEOUT") || code.is_empty() && !passed;
@@ -453,7 +312,7 @@ impl Report {
             } else if warned {
                 "请查看告警及检查明细。"
             } else {
-                "参考流推送成功，请对照业务客户端参数。"
+                "服务端已允许发布，测试音视频发送完成。请另行核实转码和播放。"
             })
         }
         v["finished_at"] = json!(now());
@@ -467,6 +326,9 @@ async fn chain(
     routes: net::RouteSender,
 ) -> Result<(), Code> {
     logbook::event("PRECHECK", None);
+    if !o.valid_publish_settings() {
+        return Err("PUBLISH_CONFIG_INVALID");
+    }
     let t = target(o)?;
     r.v["push_url"] = json!(t.masked);
     if !t.stream.is_empty() {
@@ -484,8 +346,8 @@ async fn chain(
     let endpoint = format!("{}:{}", t.host, t.port);
     if o.probes["target"] == endpoint {
         for role in ["server_agent", "subnet_probe", "public_probe"] {
-            if probes::valid(role, &o.probes[role]) {
-                r.probes[role] = o.probes[role].clone();
+            if let Some(value) = probes::observation(role, &o.probes[role]) {
+                r.probes[role] = value;
                 r.v["capability"]["roles"]
                     .as_array_mut()
                     .unwrap()
@@ -554,17 +416,23 @@ async fn chain(
     }
     r.probes["target"] = json!(endpoint);
     r.v["probe_result"] = r.probes.clone();
-    result?;
+    let addr = result?;
     if o.wants_push() && o.yes && !t.stream.is_empty() {
         logbook::event("PUSH_START", None);
-        if let Err(c) = media::push(r, &t, o, rules).await {
+        let pushed = timeout(sec(o.push_timeout), media::push(r, &t, o, rules, addr))
+            .await
+            .unwrap_or(Err("PUSH_TIMEOUT"));
+        if let Some(stats) = &mut r.publish {
+            stats.stop();
+        }
+        if let Err(c) = pushed {
             r.issue(c);
             if c == "UNKNOWN" && r.v["checks"][3]["status"] != "FAIL" {
                 r.check(
                     "D",
                     "FAIL",
                     Some(c),
-                    "无法准备测试图片，请检查临时目录写入权限",
+                    "媒体生成或传输未完成，请核对编码器与临时目录权限",
                 )
             }
         }
@@ -587,49 +455,51 @@ async fn chain(
             },
         )
     }
-    if !t.stream.is_empty() && !o.dry_run && o.mode == "server_agent" {
-        if let Some(url) = &o.server_api_url {
-            let status = timeout(sec(3), async {
-                let client = reqwest::Client::builder()
-                    .https_only(true)
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .ok()?;
-                let resp = client
-                    .get(url)
-                    .bearer_auth(std::env::var("RTMP_SERVER_TOKEN").ok()?)
-                    .query(&[("stream", &t.stream)])
-                    .send()
-                    .await
-                    .ok()?
-                    .error_for_status()
-                    .ok()?;
-                if resp.content_length()? > 65536 {
-                    return None;
-                }
-                resp.json::<Value>().await.ok()
-            })
-            .await
-            .ok()
-            .flatten();
-            if let Some(data) = status.filter(|d| d["active"].is_boolean()) {
-                r.ev(json!({"stage":"F","type":"server","active":data["active"],"concurrency":data["concurrency"].as_u64(),"reject_code":data["reject_code"].as_i64()}));
-                r.pass("F", "服务端状态已获取")
-            } else {
-                r.warn("SERVER_DIAG_UNAVAILABLE");
-                r.check(
-                    "F",
-                    "WARN",
-                    Some("SERVER_DIAG_UNAVAILABLE"),
-                    "诊断接口不可用",
-                )
-            }
+    if !t.stream.is_empty() && !o.dry_run && o.mode == "server_agent" && o.server_api_url.is_some()
+    {
+        if !o.wants_push() || !o.yes {
+            r.record_server(server_status(o, &t).await, false);
+        } else if r.publish.is_none() {
+            r.check("F", "SKIP", None, "发布未启动，无法在发送期间查询");
         }
     }
     Ok(())
 }
+async fn server_status(o: &Options, t: &Target) -> Option<Value> {
+    if o.mode != "server_agent" || o.dry_run {
+        return None;
+    }
+    let url = o.server_api_url.as_ref()?;
+    timeout(sec(3), async {
+        let data = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .ok()?
+            .get(url)
+            .bearer_auth(std::env::var("RTMP_SERVER_TOKEN").ok()?)
+            .query(&[("stream", &t.stream)])
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?;
+        if data.content_length()? > 65536 {
+            return None;
+        }
+        let data = data.json::<Value>().await.ok()?;
+        Some(
+            json!({"stage":"F","type":"server","active":data["active"].as_bool()?,
+            "concurrency":data["concurrency"].as_u64(),"reject_code":data["reject_code"].as_i64()}),
+        )
+    })
+    .await
+    .ok()
+    .flatten()
+}
 pub async fn diagnose(o: Options, rules: &media::Rules) -> Value {
     let mut r = Report {
+        publish: None,
         v: json!({"schema_version":"1.1","tool_version":env!("CARGO_PKG_VERSION"),"rules_version":rules.version,"task_id":format!("diag_{:032x}",rand::random::<u128>()),"mode":o.mode,"capability":{"roles":[o.mode]},"push_url":null,"stream_name":null,"input":o.input.as_ref().map(|_|"local file"),"dry_run":o.dry_run,"failure_code":null,"failed_stage":null,"failure_codes":[],"warning_codes":[],"checks":[null,null,null,null,null,null],"evidence":[],"started_at":now(),"side_effects_notice":"未执行推流，无推流业务副作用。"}),
         probes: json!({}),
     };
@@ -696,6 +566,16 @@ pub async fn diagnose(o: Options, rules: &media::Rules) -> Value {
     } else if timeout(sec(o.global_timeout), work).await.is_err() {
         r.issue("DIAG_TIMEOUT")
     }
+    if let Some(stats) = r.publish.take() {
+        let completed = matches!(r.v["checks"][3]["status"].as_str(), Some("PASS" | "WARN"));
+        if !completed && r.v["checks"][3]["status"] == "SKIP" {
+            r.check("D", "FAIL", Some("DIAG_TIMEOUT"), "诊断超时，已停止试推");
+        }
+        r.ev(stats.evidence(completed));
+        if o.mode == "server_agent" && o.server_api_url.is_some() {
+            r.record_server(stats.server, true);
+        }
+    }
     for e in extra {
         r.ev(e);
     }
@@ -710,10 +590,8 @@ pub async fn diagnose(o: Options, rules: &media::Rules) -> Value {
         Some(Err(c)) => {
             if c == "INPUT_INVALID" {
                 r.check("E", "FAIL", Some(c), "无法读取业务输入源或调用 ffprobe");
-                r.v["failure_codes"].as_array_mut().unwrap().push(json!(c))
-            } else {
-                r.issue(c)
             }
+            r.issue(c)
         }
         None => {}
     }

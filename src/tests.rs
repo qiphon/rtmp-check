@@ -126,7 +126,11 @@ async fn mock(version: u8, length: usize) -> (Options, tokio::task::JoinHandle<(
         assert_eq!(c[0], 3);
         s.write_all(&[version]).await.unwrap();
         if version == 3 {
-            for part in vec![9; length].chunks(107) {
+            let mut response = vec![9; length];
+            if length == 3072 {
+                response[1536..].copy_from_slice(&c[1..]);
+            }
+            for part in response.chunks(107) {
                 s.write_all(part).await.unwrap()
             }
             if length == 3072 {
@@ -236,7 +240,13 @@ fn split_address_and_key() {
         assert_eq!(t.display_stream(), "***");
         assert!(!t.masked.contains("room"));
     }
-    for key in ["?sign=abc", "../room", "rtmp://other/live/room", "foo#bar"] {
+    for key in [
+        "?sign=abc",
+        "../room",
+        "%2e%2e/room",
+        "rtmp://other/live/room",
+        "foo#bar",
+    ] {
         assert!(local_target("host", Some(key)).is_err());
     }
     let mut o = opts("push.example.org");
@@ -285,8 +295,94 @@ fn obs_separates_connection_and_publish_parameters() {
     assert_eq!(simple.publish.unwrap().app, "app");
     assert!(local_target("host", Some("room%00")).is_err());
     let full = local_target("rtmp://host/live/room?sign=A%2BB+C", None).unwrap();
-    assert!(full.publish.is_none());
+    let split = full.publish.as_ref().unwrap();
+    assert_eq!(split.app, "live");
+    assert_eq!(split.tc_url, "rtmp://host/live");
+    assert_eq!(split.playpath, "room?sign=A+B+C");
     assert_eq!(full.raw, "rtmp://host/live/room?sign=A%2BB+C");
+}
+
+#[test]
+fn obs_preserves_explicit_server_and_parses_keys() {
+    for (server, key, app, tc_url, playpath) in [
+        ("rtmp://h", "group/key", "", "rtmp://h", "group/key"),
+        ("rtmp://h/", "key", "", "rtmp://h/", "key"),
+        ("rtmp://h", "?slist=key.flv", "", "rtmp://h", "key.flv"),
+        ("rtmp://h/live/", "key.flv", "live", "rtmp://h/live", "key"),
+        (
+            "rtmp://h/live/?token=X",
+            "/room.flv?sign=A%2B",
+            "live/?token=X",
+            "rtmp://h/live/?token=X",
+            "/room?sign=A+",
+        ),
+        ("h", "room.mp4", "live", "rtmp://h/live", "mp4:room"),
+        ("h", "room.f4v", "live", "rtmp://h/live", "mp4:room"),
+        ("h", "room.mp3", "live", "rtmp://h/live", "mp3:room"),
+        ("h", "mp4:room.mp4", "live", "rtmp://h/live", "mp4:room.mp4"),
+    ] {
+        let t = local_target(server, Some(key)).unwrap();
+        let p = t.publish.unwrap();
+        assert_eq!(p.app, app);
+        assert_eq!(p.tc_url, tc_url);
+        assert_eq!(p.playpath, playpath);
+        assert_eq!(t.stream, playpath.split('?').next().unwrap());
+    }
+    let t = parse("rtmps://h/live/sub/room.flv?sign=A%2BB").unwrap();
+    assert_eq!(t.stream, "room");
+    let p = t.publish.unwrap();
+    assert_eq!(p.app, "live/sub");
+    assert_eq!(p.tc_url, "rtmps://h/live/sub");
+    assert_eq!(p.playpath, "room?sign=A+B");
+}
+
+#[test]
+fn independent_test_compares_actual_publish_route() {
+    let mut o = opts("rtmp://example.org/live?token=ABC");
+    o.stream_key = Some("room+one?secret=X".into());
+    for address in [
+        "rtmp://example.org:1935/live/room+one.flv",
+        "rtmps://example.org/live/room+one",
+        "rtmp://example.org/live/room%2Bone?secret=Y",
+        "rtmp://example.org/live/room+one%3Fsecret=Y",
+        "rtmp://alias.example.org/live/room%2Bone.flv?secret=Z",
+    ] {
+        o.test_url = Some(address.into());
+        assert!(target(&o).is_err(), "{address}");
+        o.no_push = true;
+        assert!(target(&o).is_ok());
+        o.no_push = false;
+    }
+    for address in [
+        "rtmp://example.org:1936/live/room+one",
+        "rtmp://example.org/other/room+one",
+        "rtmp://example.org/live/room%20one",
+    ] {
+        o.test_url = Some(address.into());
+        assert!(target(&o).is_ok(), "{address}");
+    }
+    o.stream_key = Some("nested/room".into());
+    o.test_url = Some("rtmp://example.org/live/nested/room.flv".into());
+    assert!(target(&o).is_err());
+    o.test_url = Some("rtmp://example.org/live/nested%2Froom".into());
+    assert!(target(&o).is_err());
+}
+
+#[tokio::test]
+async fn report_never_exposes_signed_path_or_key() {
+    for (address, key) in [
+        ("rtmp://h/private-app/secret-key?expires=1", None),
+        ("rtmp://h/private-app", Some("secret-key?expires=1")),
+    ] {
+        let mut o = opts(address);
+        o.stream_key = key.map(str::to_owned);
+        let r = diagnose(o, &builtin()).await;
+        assert_eq!(r["failure_code"], "AUTH_EXPIRED");
+        assert_eq!(r["stream_name"], "***");
+        assert_eq!(r["push_url"], "rtmp://h/***");
+        assert!(!r.to_string().contains("private-app"));
+        assert!(!r.to_string().contains("secret-key"));
+    }
 }
 
 #[tokio::test]
@@ -367,4 +463,103 @@ async fn pinned_service_never_runs_client_probes() {
             e["type"].as_str(),
             Some("route" | "protocol_control" | "control_443")
         )));
+}
+
+#[test]
+fn stability_requires_a_distinct_stream_and_limits() {
+    let mut o = opts("rtmp://h/live");
+    o.stability = true;
+    o.test_url = Some("rtmp://h/live/test".into());
+    assert!(target(&o).is_err());
+    o.stream_key = Some("original".into());
+    assert!(target(&o).is_ok() && o.valid_publish_settings());
+    o.allow_push_original = true;
+    assert!(!o.valid_publish_settings());
+    o.allow_push_original = false;
+    o.bitrate_kbps = 12001;
+    assert!(!o.valid_publish_settings());
+    o.bitrate_kbps = 3000;
+    o.ip_family = "ipv4".into();
+    o.bind_ip = Some("::1".parse().unwrap());
+    assert!(!o.valid_publish_settings());
+}
+
+#[test]
+fn server_activity_is_tied_to_the_publish_window() {
+    for (active, during, status) in [
+        (false, true, "WARN"),
+        (true, true, "PASS"),
+        (false, false, "PASS"),
+        (true, false, "PASS"),
+    ] {
+        let mut report = Report {
+            publish: None,
+            probes: json!({}),
+            v: json!({"checks":[null,null,null,null,null,null],"evidence":[],"warning_codes":[]}),
+        };
+        report.record_server(Some(json!({"type":"server","active":active})), during);
+        assert_eq!(report.v["checks"][5]["status"], status);
+        assert_eq!(report.v["evidence"][0]["during_publish"], during);
+        assert_eq!(
+            report.v["warning_codes"] == json!(["SERVER_INACTIVE"]),
+            during && !active
+        );
+    }
+}
+
+#[test]
+fn original_and_test_publish_are_mutually_exclusive() {
+    let mut o = opts("rtmp://h/live/room");
+    o.allow_push_original = true;
+    assert!(o.valid_publish_settings());
+    o.test_url = Some("rtmp://h/live/test".into());
+    assert!(!o.valid_publish_settings());
+    o.test_url = None;
+    o.test_stream = Some("test".into());
+    assert!(!o.valid_publish_settings());
+}
+
+#[test]
+fn link_only_test_url_ignores_unused_original_key() {
+    let mut o = opts("rtmp://h/live");
+    o.stream_key = Some("../invalid".into());
+    o.test_url = Some("rtmp://other/live/test".into());
+    o.no_push = true;
+    assert_eq!(target(&o).unwrap().host, "other");
+    o.no_push = false;
+    assert!(target(&o).is_err());
+}
+
+#[tokio::test]
+async fn publish_dials_the_verified_node_without_resolving_the_hostname_again() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = listener.local_addr().unwrap();
+    let mut o = opts(&format!(
+        "rtmp://nonexistent.invalid:{}/live/room",
+        endpoint.port()
+    ));
+    o.bind_ip = Some(endpoint.ip());
+    let t = target(&o).unwrap();
+    let echo = async {
+        let (mut socket, peer) = listener.accept().await.unwrap();
+        assert_eq!(peer.ip(), endpoint.ip());
+        let mut c = [0; 1537];
+        socket.read_exact(&mut c).await.unwrap();
+        let mut s = [1; 1537];
+        s[0] = 3;
+        socket.write_all(&s).await.unwrap();
+        let mut response = [0; 1536];
+        socket.read_exact(&mut response).await.unwrap();
+        assert_eq!(response, s[1..]);
+        c[5..9].copy_from_slice(&123_u32.to_be_bytes());
+        socket.write_all(&c[1..]).await.unwrap();
+    };
+    let connect = async {
+        assert!(net::publish_socket(endpoint, &t, &o).await.is_ok());
+    };
+    timeout(sec(3), async {
+        tokio::join!(echo, connect);
+    })
+    .await
+    .unwrap();
 }

@@ -6,7 +6,7 @@ export WEBKIT_DISABLE_DMABUF_RENDERER=1
 log="$XDG_STATE_HOME/rtmp-check/logs/diagnostic.log"
 RTMP_CHECK_RESTART="${GITHUB_RUN_ID:-}" target/release/rtmp-check > "$XDG_STATE_HOME/ready" &
 pid=$!
-trap 'cat "$log" || true; kill "$pid" 2>/dev/null || true' EXIT
+trap 'cat "$log" || true; kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
 win=$(timeout 25 xdotool search --sync --onlyvisible --name '^RTMP Check$' | head -1)
 xdotool windowfocus --sync "$win"
 # WebKit may still be initializing after the window becomes visible.

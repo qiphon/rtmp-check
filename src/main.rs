@@ -11,13 +11,40 @@ mod worker;
 use rtmp_check::logbook;
 
 #[cfg(feature = "desktop")]
+#[derive(Default)]
+struct ActiveCheck(std::sync::Mutex<Option<(u32, tokio::sync::oneshot::Sender<()>)>>);
+
+#[cfg(feature = "desktop")]
+impl ActiveCheck {
+    fn stop(&self, id: Option<u32>) -> bool {
+        let mut slot = self.0.lock().unwrap();
+        if let Some((_, cancel)) = slot.take_if(|(current, _)| id.is_none_or(|id| id == *current)) {
+            let _ = cancel.send(());
+            return true;
+        }
+        false
+    }
+}
+
+#[cfg(feature = "desktop")]
+#[tauri::command]
+fn cancel_check(id: u32, active: tauri::State<'_, ActiveCheck>) -> bool {
+    active.stop(Some(id))
+}
+
+#[cfg(feature = "desktop")]
 #[tauri::command]
 async fn check(
+    id: u32,
     request: worker::Request,
     state: tauri::State<'_, update::Updater>,
+    active: tauri::State<'_, ActiveCheck>,
 ) -> Result<serde_json::Value, &'static str> {
     let _busy = state.busy.try_lock().map_err(|_| "UPDATE_BUSY")?;
-    let result = worker::launch(request).await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    *active.0.lock().unwrap() = Some((id, tx));
+    let result = worker::launch(request, rx).await;
+    active.0.lock().unwrap().take();
     if let Err(code) = &result {
         logbook::event(code, None)
     } else {
@@ -76,20 +103,30 @@ fn main() {
                 AttachConsole(u32::MAX);
             }
         }
-        cli::main();
-        return;
+        cli::main()
     }
     #[cfg(feature = "desktop")]
     desktop()
 }
 #[cfg(feature = "desktop")]
 fn desktop() {
+    use tauri::Manager;
     logbook::event("DESKTOP_START", None);
     tauri::Builder::default()
         .manage(update::Updater::default())
         .manage(batch::Active::default())
+        .manage(ActiveCheck::default())
+        .on_window_event(|window, event| {
+            if matches!(
+                event,
+                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+            ) {
+                window.state::<ActiveCheck>().stop(None);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             check,
+            cancel_check,
             batch::preview_http,
             batch::run_http,
             batch::cancel_http,

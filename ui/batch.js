@@ -90,7 +90,7 @@
   function total() {
     const n = requests.filter(r => r.read_only || writes.checked).length
     $('sendBatch').disabled = !n
-    $('requestTotal').textContent = n ? '每轮 ' + n + ' 条，共发送 ' + 2 * n + ' 次。' : '没有可重放的读取类请求。'
+    $('requestTotal').textContent = n ? '每轮最多 ' + n + ' 条，共最多发送 ' + 2 * n + ' 次。' : '没有可重放的读取类请求。'
   }
   writes.onchange = total
   $('startBatch').onclick = () => {
@@ -112,13 +112,15 @@
     catch { $('batchStats').textContent = '未能停止，请等待当前请求结束。' }
   }
 
-  const ok = s => s && !s.error && s.status >= 200 && s.status < 300
+  const attempted = s => Number.isFinite(s?.start_ms)
+  const unsent = s => s && !attempted(s)
+  const ok = s => attempted(s) && !s.error && s.status >= 200 && s.status < 300
   const ms = n => Number.isFinite(n) ? n + ' ms' : '—'
 
   function drawRows(result) {
     const rows = $('batchRows')
     rows.replaceChildren()
-    const end = Math.max(1, ...(result?.parallel || []).filter(Boolean).map(s => s.start_ms + s.elapsed_ms))
+    const end = Math.max(1, ...(result?.parallel || []).filter(attempted).map(s => s.start_ms + s.elapsed_ms))
     requests.forEach((r, i) => {
       const row = rows.insertRow()
       row.insertCell().textContent = i + 1
@@ -132,6 +134,10 @@
           cell.textContent = result ? '已跳过' : r.read_only ? '待检测' : '默认跳过'
           continue
         }
+        if (unsent(s)) {
+          cell.textContent = s.error
+          continue
+        }
         element(cell, 'b', [s.status, s.error].filter(Boolean).join(' · '), ok(s) ? 'good' : 'bad')
         if (s.protocol) element(cell, 'small', s.protocol)
         if (s.retry_after_seconds != null) element(cell, 'small', '建议等待 ' + s.retry_after_seconds + ' 秒')
@@ -139,7 +145,7 @@
       }
       const line = row.insertCell()
       const s = result?.parallel[i]
-      if (!s) return
+      if (!attempted(s)) return
       const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
       const bar = document.createElementNS(svg.namespaceURI, 'rect')
       const x = Math.min(98, 100 * s.start_ms / end)
@@ -154,24 +160,29 @@
   }
 
   function explain(result, concurrency) {
-    const a = result.serial.filter(Boolean)
-    const b = result.parallel.filter(Boolean)
+    const a = result.serial.filter(attempted)
+    const b = result.parallel.filter(attempted)
+    const incomplete = result.serial.some(unsent) || result.parallel.some(unsent)
     const issues = [...a, ...b].filter(s => !ok(s))
-    const changed = result.parallel.flatMap((s,i) => s && ok(result.serial[i]) && !ok(s) ? [i+1] : [])
+    const changed = result.parallel.flatMap((s,i) => attempted(s) && ok(result.serial[i]) && !ok(s) ? [i+1] : [])
     const status = (...codes) => issues.some(s => codes.includes(s.status))
-    $('batchTitle').textContent = changed.length ? changed.length + ' 条请求仅在并发轮异常' :
+    $('batchTitle').textContent = incomplete ? '部分请求未发送，对比不完整' :
+      changed.length ? changed.length + ' 条请求仅在并发轮异常' :
       issues.length ? '检测到异常，未发现仅在并发轮失败的请求' : '两轮请求均返回 2xx'
-    $('batchStats').textContent = '逐条成功 ' + a.filter(ok).length + '/' + a.length + '　并发成功 ' +
-      b.filter(ok).length + '/' + b.length + '　并发上限 ' + concurrency + '　跳过 ' + (requests.length - a.length) + ' 条'
+    const stats = (label, samples, all) => label + '成功 ' + samples.filter(ok).length + '/' + samples.length +
+      '，超时 ' + samples.filter(s => s.timed_out).length + '，未发送 ' + all.filter(unsent).length
+    $('batchStats').textContent = stats('逐条', a, result.serial) + '　' + stats('并发', b, result.parallel) +
+      '　并发上限 ' + concurrency + '　默认跳过 ' + result.serial.filter(s => !s).length + ' 条'
     const tip = text => element($('batchAdvice'), 'li', text)
-    if (a.length < 2) tip('只有一条可执行请求，无法复现多请求并发。请补充同一场景的其他请求。')
-    else if (changed.length) tip('重点查看第 ' + changed.join('、') + ' 条。降低并发数复测，并核对请求顺序、会话过期及重复请求的影响。')
+    if (incomplete) tip('成功率只统计已开始的请求。逐条轮未发送的请求和超时的写入类请求不会在并发轮重放。请核实写入结果后再分批测试。')
+    if (b.length < 2) tip('并发轮实际执行不足两条，无法复现多请求并发。')
+    if (changed.length) tip('重点查看第 ' + changed.join('、') + ' 条。降低并发数复测，并核对请求顺序、会话过期及重复请求的影响。')
     if (status(429)) tip('收到 HTTP 429。请核对网关限流规则与时间窗口，等待配额恢复后再测。')
     if (status(401,403)) tip('收到 401 或 403。核对登录状态、权限与签名有效期，确认复制的凭据仍可用。')
     if (issues.some(s => s.status >= 500)) tip('服务端返回 5xx。请按请求时间核对网关超时和上游服务错误记录。')
     if (issues.some(s => s.status >= 300 && s.status < 400)) tip('发现 3xx 响应。工具不自动跟随跳转，请检查登录跳转或浏览器缓存条件。')
     if (issues.some(s => s.error)) tip('有请求未完整执行。查看对应行错误，对照网络、证书及服务端超时设置。')
-    if (!issues.length) tip('本次未复现 HTTP 错误。请检查浏览器控制台的跨域提示、预检请求、缓存和响应中的业务错误码。')
+    if (!issues.length && !incomplete) tip('本次未复现 HTTP 错误。请检查浏览器控制台的跨域提示、预检请求、缓存和响应中的业务错误码。')
     else if (!$('batchAdvice').children.length) tip('请对照异常请求的参数、请求方法和服务端日志，确认接口是否接受该请求。')
   }
 

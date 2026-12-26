@@ -5,7 +5,8 @@ use reqwest::{
     Client, Method, Url,
 };
 use serde::Serialize;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use tokio::time::Instant;
 
 const MAX_REQUESTS: usize = 100;
 const MAX_INPUT: usize = 1024 * 1024;
@@ -258,13 +259,30 @@ pub fn preview_http(input: String) -> Result<Vec<Preview>, String> {
 
 #[derive(Default, Serialize)]
 struct Sample {
-    start_ms: u64,
-    elapsed_ms: u64,
+    // A null sample is excluded by the write policy. A sample with no
+    // timings was selected but never started.
+    start_ms: Option<u64>,
+    elapsed_ms: Option<u64>,
     headers_ms: Option<u64>,
     status: Option<u16>,
     protocol: Option<String>,
     retry_after_seconds: Option<u64>,
+    timed_out: bool,
     error: Option<&'static str>,
+}
+
+impl Sample {
+    fn unsent(reason: &'static str) -> Self {
+        Self {
+            error: Some(reason),
+            ..Default::default()
+        }
+    }
+
+    fn fail(&mut self, err: reqwest::Error) {
+        self.timed_out = err.is_timeout();
+        self.error = Some(failure(&err));
+    }
 }
 
 fn failure(err: &reqwest::Error) -> &'static str {
@@ -293,12 +311,7 @@ fn failure(err: &reqwest::Error) -> &'static str {
     }
 }
 
-async fn send(client: &Client, r: &Request, round: Instant) -> Sample {
-    let start = Instant::now();
-    let mut sample = Sample {
-        start_ms: round.elapsed().as_millis() as u64,
-        ..Default::default()
-    };
+async fn send(client: &Client, r: &Request, start: Instant, sample: &mut Sample) {
     let mut req = client
         .request(r.method.clone(), r.url.clone())
         .headers(r.headers.clone());
@@ -306,7 +319,7 @@ async fn send(client: &Client, r: &Request, round: Instant) -> Sample {
         req = req.body(data.clone());
     }
     match req.send().await {
-        Err(e) => sample.error = Some(failure(&e)),
+        Err(e) => sample.fail(e),
         Ok(mut res) => {
             sample.headers_ms = Some(start.elapsed().as_millis() as u64);
             sample.status = Some(res.status().as_u16());
@@ -328,15 +341,13 @@ async fn send(client: &Client, r: &Request, round: Instant) -> Sample {
                     }
                     Ok(None) => break,
                     Err(e) => {
-                        sample.error = Some(failure(&e));
+                        sample.fail(e);
                         break;
                     }
                 }
             }
         }
     }
-    sample.elapsed_ms = start.elapsed().as_millis() as u64;
-    sample
 }
 
 async fn round(
@@ -344,6 +355,8 @@ async fn round(
     concurrency: usize,
     writes: bool,
     http1: bool,
+    serial: Option<&[Option<Sample>]>,
+    budget: Duration,
 ) -> Result<Vec<Option<Sample>>, String> {
     let mut builder = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -354,7 +367,7 @@ async fn round(
     }
     let client = builder.build().map_err(|_| "无法创建 HTTP 客户端。")?;
     let start = Instant::now();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
+    let deadline = start + budget;
     let mut samples: Vec<Option<Sample>> = (0..requests.len()).map(|_| None).collect();
     let indices = (0..requests.len()).filter(|&i| writes || requests[i].read_only());
     let work = stream::iter(indices)
@@ -362,21 +375,32 @@ async fn round(
             let r = &requests[index];
             let client = &client;
             async move {
-                if tokio::time::Instant::now() >= deadline {
-                    return (
-                        index,
-                        Sample {
-                            error: Some("本轮超时，未发送"),
-                            ..Default::default()
-                        },
-                    );
+                if let Some(previous) = serial {
+                    let Some(first) = previous[index].as_ref().filter(|s| s.start_ms.is_some())
+                    else {
+                        return (index, Sample::unsent("逐条轮未发送，本轮不重放"));
+                    };
+                    if first.timed_out && !r.read_only() {
+                        return (index, Sample::unsent("逐条轮写入结果不确定，本轮不重放"));
+                    }
                 }
-                let sample = tokio::time::timeout_at(deadline, send(client, r, start))
+                let began = Instant::now();
+                if began >= deadline {
+                    return (index, Sample::unsent("本轮超时，未发送"));
+                }
+                // Keep headers and timing if the deadline interrupts body transfer.
+                let mut sample = Sample {
+                    start_ms: Some((began - start).as_millis() as u64),
+                    ..Default::default()
+                };
+                if tokio::time::timeout_at(deadline, send(client, r, began, &mut sample))
                     .await
-                    .unwrap_or_else(|_| Sample {
-                        error: Some("本轮超时，结果不确定"),
-                        ..Default::default()
-                    });
+                    .is_err()
+                {
+                    sample.timed_out = true;
+                    sample.error = Some("本轮超时，结果不确定");
+                }
+                sample.elapsed_ms = Some(began.elapsed().as_millis() as u64);
                 (index, sample)
             }
         })
@@ -407,8 +431,9 @@ async fn compare(
     if !writes && !requests.iter().any(Request::read_only) {
         return Err("没有可执行的读取类请求。".into());
     }
-    let serial = round(&requests, 1, writes, http1).await?;
-    let parallel = round(&requests, concurrency, writes, http1).await?;
+    let budget = Duration::from_secs(90);
+    let serial = round(&requests, 1, writes, http1, None, budget).await?;
+    let parallel = round(&requests, concurrency, writes, http1, Some(&serial), budget).await?;
     Ok(Comparison { serial, parallel })
 }
 
@@ -515,6 +540,49 @@ curl https://example.test/b -H 'user-agent: test'"#,
         ] {
             assert!(!parse(&format!("curl https://example.test {opt}")).unwrap()[0].read_only());
         }
+    }
+
+    #[tokio::test]
+    async fn round_deadline_keeps_headers_and_prevents_unsafe_replay() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = parse(&format!(
+            "curl http://{addr}/slow -d x=1; curl http://{addr}/later; curl http://{addr}/write -d x=2"
+        ))
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut method = [0; 4];
+            socket.read_exact(&mut method).await.unwrap();
+            assert_eq!(&method, b"POST");
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\npartial")
+                .await
+                .unwrap();
+            // Hold the last byte until the round expires.
+            (listener, socket)
+        });
+        let budget = Duration::from_secs(1);
+        let serial = round(&requests, 1, true, true, None, budget).await.unwrap();
+        let (listener, _socket) = tokio::time::timeout(budget, server).await.unwrap().unwrap();
+        let slow = serial[0].as_ref().unwrap();
+        assert_eq!(slow.status, Some(200));
+        assert!(slow.headers_ms.is_some() && slow.timed_out);
+        assert!(slow.elapsed_ms.unwrap() >= 900);
+        let parallel = round(&requests, 2, true, true, Some(&serial), budget)
+            .await
+            .unwrap();
+        for s in serial[1..].iter().chain(&parallel) {
+            let sample = s.as_ref().unwrap();
+            assert!(sample.start_ms.is_none() && sample.elapsed_ms.is_none());
+            assert!(sample.error.is_some() && !sample.timed_out);
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), listener.accept())
+                .await
+                .is_err()
+        );
     }
 
     #[tokio::test]

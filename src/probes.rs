@@ -2,7 +2,9 @@
 use super::*;
 use std::collections::BTreeMap;
 pub type Nodes = BTreeMap<String, String>;
-pub fn valid(role: &str, data: &Value) -> bool {
+// Both imported and remote reports may carry unrelated fields. Copy only
+// validated diagnostic states into evidence and subsequent probe reports.
+pub fn observation(role: &str, data: &Value) -> Option<Value> {
     let state = |v: &Value| {
         matches!(
             v.as_str(),
@@ -10,16 +12,22 @@ pub fn valid(role: &str, data: &Value) -> bool {
         )
     };
     match role {
-        "subnet_probe" | "public_probe" => state(data),
-        "server_agent" => {
-            state(&data["loopback"])
+        "subnet_probe" | "public_probe" if state(data) => Some(data.clone()),
+        "server_agent"
+            if state(&data["loopback"])
                 && state(&data["lan"])
                 && matches!(
                     data["listener"].as_str(),
                     Some("none" | "loopback" | "bound")
-                )
+                ) =>
+        {
+            Some(json!({
+                "listener":data["listener"],
+                "loopback":data["loopback"],
+                "lan":data["lan"]
+            }))
         }
-        _ => false,
+        _ => None,
     }
 }
 async fn request(role: &str, url: &str, target: &str) -> Option<Value> {
@@ -69,10 +77,10 @@ async fn request(role: &str, url: &str, target: &str) -> Option<Value> {
         }
         let p = &status["result"]["probe_result"];
         let t = parse(target).ok()?;
-        if p["target"] != format!("{}:{}", t.host, t.port) || !valid(role, &p[role]) {
+        if p["target"] != format!("{}:{}", t.host, t.port) {
             return None;
         }
-        return Some(p[role].clone());
+        return observation(role, &p[role]);
     }
 }
 pub async fn collect(nodes: &Nodes, t: &Target) -> Vec<(String, Option<Value>)> {

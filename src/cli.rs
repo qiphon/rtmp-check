@@ -4,7 +4,7 @@ use std::{
     env, fs,
     io::{self, IsTerminal},
 };
-pub fn main() {
+pub fn main() -> ! {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let code = runtime.block_on(run()).unwrap_or_else(|e| {
         eprintln!("{e}");
@@ -12,11 +12,58 @@ pub fn main() {
     });
     std::process::exit(code)
 }
+
+fn check_overrides(config: &Value, data: &Value) -> Result<(), &'static str> {
+    let changed = |key: &str| !data[key].is_null() && data[key] != config[key];
+    // Supplying a key can turn the last path segment of a full URL into
+    // part of the app. The URL string alone does not bind a login to an app.
+    if !config["password"].is_null()
+        && ((config["push_url"].is_null() && config["test_url"].is_null())
+            || ["username", "push_url", "stream_key", "test_url", "resolver"]
+                .into_iter()
+                .any(changed))
+    {
+        return Err("请在同一配置中指定发布账号、密码、目标、推流码和解析器，勿跨目标复用凭据");
+    }
+    let inherited_key = !config["stream_key"].is_null() && data["stream_key"].is_null();
+    if inherited_key && changed("push_url") && !config["push_url"].is_null() {
+        return Err("切换推流地址时请明确指定对应的推流码");
+    }
+    let inherited_address = ["push_url", "test_url"]
+        .into_iter()
+        .any(|key| !config[key].is_null() && data[key].is_null());
+    let link_only = ["dry_run", "no_push"]
+        .into_iter()
+        .any(|key| config[key] == true || data[key] == true);
+    if !link_only && changed("resolver") && (inherited_key || inherited_address) {
+        return Err("请在推流地址或推流码所在的配置中指定解析器");
+    }
+    Ok(())
+}
+
+// Show the effective peer, never the signed query, path or URL credentials.
+fn confirmation_target(o: &Options) -> Result<String, &'static str> {
+    let address = o.test_url.as_deref().unwrap_or(&o.push_url).trim();
+    let url = if address.split('?').next().unwrap_or("").contains("://") {
+        url::Url::parse(address)
+    } else {
+        url::Url::parse(&format!("rtmp://{address}"))
+    }
+    .map_err(|_| "无效推流地址")?;
+    let host = url.host().ok_or("缺少推流主机")?;
+    let port = match url.scheme() {
+        "rtmp" => url.port().unwrap_or(1935),
+        "rtmps" => url.port().unwrap_or(443),
+        _ => return Err("无效推流协议"),
+    };
+    Ok(format!("{}://{host}:{port}", url.scheme()))
+}
+
 async fn run() -> Result<i32, Box<dyn std::error::Error>> {
     let mut args = env::args().skip(1);
     let command = args.next().unwrap_or_default();
     if !matches!(command.as_str(), "rules" | "check" | "serve") {
-        println!("rtmp-check check URL [--stream-key KEY] [--dry-run | --no-push | --test-url URL | --test-stream NAME | --allow-push-original] [--yes] [--input FILE] [--json PATH|-] [--config FILE] [--trace all|icmp|tcp|udp|off] [--mtr] [--trace-index N] [--resolver IP|https://...] [--rdns] [--online-geo | --mmdb FILE]\nrtmp-check rules list|reload|rollback [--rules FILE]\nrtmp-check serve");
+        println!("rtmp-check check URL [--stream-key KEY] [--dry-run | --no-push | --test-url URL | --test-stream NAME | --allow-push-original] [--yes] [--input FILE] [--bind-ip IP] [--ip-family auto|ipv4|ipv6] [--stability --width 1280 --height 720 --fps 30 --bitrate-kbps 3000 --push-duration 15 [--reconnect]] [--json PATH|-] [--config FILE] [--trace all|icmp|tcp|udp|off] [--mtr] [--trace-index N] [--resolver IP|https://...] [--rdns] [--online-geo | --mmdb FILE]\nrtmp-check rules list|reload|rollback [--rules FILE]\nrtmp-check serve");
         return Ok(2);
     }
     let mut data = json!({});
@@ -51,15 +98,19 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
             s if s.starts_with("--") => {
                 let key = s[2..].replace('-', "_");
                 data[&key] = match key.as_str() {
+                    "password" => return Err("请使用受限的 --config 文件提供发布密码".into()),
                     "mtr"
                     | "rdns"
                     | "online_geo"
+                    | "stability"
+                    | "reconnect"
                     | "yes"
                     | "dry_run"
                     | "no_push"
                     | "allow_push_original" => json!(true),
-                    "trace_index" | "global_timeout" | "dns_timeout" | "tcp_timeout"
-                    | "max_ips" | "handshake_timeout" | "push_duration" | "push_timeout"
+                    "width" | "height" | "fps" | "bitrate_kbps" | "trace_index"
+                    | "global_timeout" | "dns_timeout" | "tcp_timeout" | "max_ips"
+                    | "handshake_timeout" | "push_duration" | "push_timeout"
                     | "clock_skew_seconds" | "max_log_bytes" | "max_width" | "max_height"
                     | "max_bitrate" => json!(args.next().ok_or("需要数值")?.parse::<u64>()?),
                     _ => json!(args.next().ok_or("缺少选项值")?),
@@ -99,6 +150,7 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
         }
         return Ok(0);
     }
+    check_overrides(&config, &data)?;
     config
         .as_object_mut()
         .ok_or("配置格式错误")?
@@ -118,7 +170,24 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
             }
         }
     }
+    if config["stability"] == true {
+        if config["push_duration"].is_null() {
+            config["push_duration"] = json!(15);
+        }
+        let duration = config["push_duration"].as_u64().unwrap_or(0).min(60);
+        if config["global_timeout"].is_null() {
+            config["global_timeout"] = json!(duration + 40);
+        }
+        if config["push_timeout"].is_null() {
+            config["push_timeout"] = json!(duration + 20);
+        }
+    }
     let mut o: Options = serde_json::from_value(config).map_err(|_| "配置或参数错误")?;
+    if (o.allow_push_original && (o.test_url.is_some() || o.test_stream.is_some()))
+        || (o.test_url.is_some() && o.test_stream.is_some())
+    {
+        return Err("原流、独立测试地址和测试流名只能选择一项，请检查命令行及配置文件".into());
+    }
     if o.mtr && o.trace.is_empty() {
         o.trace = "icmp".into()
     }
@@ -143,7 +212,23 @@ async fn run() -> Result<i32, Box<dyn std::error::Error>> {
         if !io::stdin().is_terminal() {
             return Err("非交互推流需要 --yes".into());
         }
-        eprintln!("将真实推流，可能触发录制、计费与业务告警。输入 YES 确认");
+        let target = confirmation_target(&o)?;
+        let kind = if o.allow_push_original {
+            "原流"
+        } else {
+            "独立测试流"
+        };
+        eprintln!("将向 {target} 发布{kind}。");
+        if target.starts_with("rtmp:") {
+            eprintln!("明文 RTMP 不保护签名和认证交换，建议使用 RTMPS。");
+        }
+        if o.stability {
+            eprintln!(
+                "独立流稳定性测试 {}×{} {}fps {}kbps {}秒，断线重连一次：{}",
+                o.width, o.height, o.fps, o.bitrate_kbps, o.push_duration, o.reconnect
+            );
+        }
+        eprintln!("将真实推流，可能抢占直播或触发录制、计费与业务告警。输入 YES 确认");
         let mut line = String::new();
         io::stdin().read_line(&mut line)?;
         o.yes = line.trim() == "YES";

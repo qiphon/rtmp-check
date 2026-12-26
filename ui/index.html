@@ -13,11 +13,21 @@
 </aside>
 <main><div id="rtmpPanel" role="tabpanel" aria-labelledby="rtmpTab">
 <form>
-<div class="row"><label for="url">推流地址</label><select id="mode" aria-label="检测范围"><option value="auto">自动检测</option><option value="safe">仅检查链路</option><option value="test">独立测试流</option><option value="original">原流推送 · 3 秒</option></select></div>
-<div class="row"><input autofocus id="url" type="text" required autocomplete="off" placeholder="域名、rtmp://host/live 或完整推流地址" spellcheck="false"><button id="run">一键检测 →</button></div>
+<div class="row"><label for="url" id="urlLabel">推流地址</label><select id="mode" aria-label="检测范围"><option value="auto">自动检测</option><option value="safe">仅检查链路</option><option value="test">独立测试流</option><option value="stability">稳定性测试 · 独立流</option><option value="original">原流推送 · 3 秒</option></select></div>
+<div class="row"><input autofocus id="url" type="text" required autocomplete="off" placeholder="域名、rtmp://host/live 或完整推流地址" spellcheck="false"><button id="run">一键检测 →</button><button id="stopCheck" type="button" hidden>停止诊断</button></div>
 <div class="row" id="keyRow"><label for="streamKey">推流码</label><input id="streamKey" type="text" autocomplete="off" spellcheck="false" placeholder="可选 · 流名或流名?sign=…，完整地址可留空"></div>
 <p id="keyHint"></p>
-<input id="test" type="text" autocomplete="off" spellcheck="false" placeholder="完整的独立测试地址（含签名），所有阶段将检查该地址" hidden>
+<input id="test" type="text" aria-label="独立测试地址" autocomplete="off" spellcheck="false" placeholder="完整的独立测试地址（含签名），所有阶段将检查该地址" hidden>
+<fieldset id="stability" hidden disabled>
+<legend>动态测试画面 · 恒定码率（CBR）</legend>
+<div class="settings">
+<label>分辨率<select id="resolution"><option value="1280x720">1280 × 720</option><option value="1920x1080">1920 × 1080</option></select></label>
+<label>帧率（fps）<select id="fps"><option>30</option><option>60</option></select></label>
+<label>码率（kbps）<input id="bitrate" type="number" min="500" max="12000" value="3000" required></label>
+<label>时长（秒）<input id="duration" type="number" min="5" max="60" value="15" required></label>
+</div>
+<div class="switches"><label><input type="checkbox" id="reconnect">断线时允许重连一次，可能再次触发开播事件</label></div>
+</fieldset>
 <details id="network"><summary>网络设置 · <span id="scope"></span></summary>
 <div class="settings">
 <label>追踪协议<select id="trace"><option value="all">全部协议</option><option value="">关闭</option><option value="icmp">ICMP</option><option value="tcp">TCP · 推流端口</option><option value="udp">UDP · 推流端口</option></select></label>
@@ -27,14 +37,26 @@
 <div class="row switches"><label><input type="checkbox" id="mtr" checked>MTR 多轮采样</label><label><input type="checkbox" id="rdns" checked>反向 DNS</label></div>
 <input id="mmdb" hidden placeholder="本地 IPInfo .mmdb 文件路径">
 <input id="resolver" aria-label="自定义 DNS" placeholder="系统 DNS · 可填 DNS 服务器 IP 或 HTTPS DoH 地址">
-<p>默认最多 4 个地址，使用 NextTrace 或系统工具。在线归属查询默认关闭。自定义 DNS 只用于诊断解析，FFmpeg 使用系统 DNS。</p>
+<div class="settings pair">
+<label>地址类型<select id="ipFamily"><option value="auto">自动</option><option value="ipv4">仅 IPv4</option><option value="ipv6">仅 IPv6</option></select></label>
+<label>绑定本地 IP<input id="bindIp" placeholder="留空使用系统默认地址" autocomplete="off" spellcheck="false"></label>
+</div>
+<p>默认最多 4 个地址，使用 NextTrace 或系统工具。在线归属查询默认关闭。推流使用本次 DNS 解析后通过握手的节点。</p>
 </details>
-<details><summary>业务媒体校验 · 可选</summary><input id="input" placeholder="本地媒体文件绝对路径，仅供 ffprobe 读取"></details>
+<details id="auth"><summary>Adobe / LLNW 发布鉴权 · 可选</summary>
+<div class="settings pair">
+<label>用户名<input id="username" autocomplete="off" spellcheck="false"></label>
+<label>密码<input id="password" type="password" autocomplete="new-password"></label>
+</div>
+<p>仅当平台要求 Adobe 或 LLNW 鉴权时填写。凭据仅用于确认的推流目标，建议使用 RTMPS。切换模式或修改地址会清空凭据。</p>
+</details>
+<details><summary>业务媒体校验 · 仅本地检查，不推送文件</summary><input id="input" placeholder="本地媒体文件绝对路径，仅供 ffprobe 读取"></details>
 </form>
 <section>
 <div class="row"><h2>诊断报告</h2><button type="button" id="save" disabled>导出 JSON ↓</button></div>
 <article><b id="status">等待诊断</b><p id="advice">填写服务器地址即可检查网络。提供推流码或完整推流地址后，确认一次即可验证图片推流。</p></article>
 <div id="stages"></div>
+<div id="publish" hidden><h3>推流实测</h3><p id="publishTarget"></p><dl id="metrics"></dl></div>
 <div id="path" hidden>
 <div class="row"><h3>网络明细</h3><small id="engine"></small></div>
 <div id="controls"></div>
@@ -43,7 +65,7 @@
 <div class="scroll"><table><thead><tr><th>跳</th><th>节点 / 归属</th><th>收 / 发</th><th>丢包</th><th>平均 ms</th><th>最快</th><th>最慢</th><th>标准差</th></tr></thead><tbody id="hops"></tbody></table></div>
 <p>点击协议查看各跳。中间节点可能限制应答，对照端口和路由结果不影响原地址的推流判定。</p>
 </div>
-<details id="proof" hidden><summary>查看脱敏证据与完整报告</summary><pre></pre></details>
+<details id="proof" hidden><summary>查看完整报告 · 分享前请核对地址与敏感信息</summary><pre></pre></details>
 <footer id="notice"></footer>
 <details id="logPanel"><summary>查看错误日志</summary>
 <p>仅记录本机运行状态和错误代码。分享日志前请检查目录中的用户名。</p>
@@ -78,7 +100,7 @@
 <dialog id="httpConfirm" aria-labelledby="httpTitle">
 <h2 id="httpTitle">确认重放请求</h2>
 <p id="confirmText"></p><ul id="targets"></ul>
-<label id="writeOption" hidden><input type="checkbox" id="includeWrites"> 同时重放可能写入的请求，每条执行两次，可能重复提交或删除数据。</label>
+<label id="writeOption" hidden><input type="checkbox" id="includeWrites"> 同时重放可能写入的请求，每条最多执行两次，可能重复提交或删除数据。</label>
 <p id="requestTotal"></p>
 <div class="row"><button id="backBatch" autofocus>取消</button><button id="sendBatch">确认发送</button></div>
 </dialog>

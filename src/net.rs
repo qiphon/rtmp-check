@@ -15,8 +15,25 @@ use tokio_rustls::{
 };
 
 pub async fn tcp(addr: SocketAddr, secs: u64) -> Value {
+    bound_probe(addr, secs, None).await
+}
+
+async fn dial(addr: SocketAddr, bind: Option<IpAddr>) -> std::io::Result<TcpStream> {
+    if let Some(local) = bind {
+        let socket = if local.is_ipv4() {
+            tokio::net::TcpSocket::new_v4()?
+        } else {
+            tokio::net::TcpSocket::new_v6()?
+        };
+        socket.bind(SocketAddr::new(local, 0))?;
+        socket.connect(addr).await
+    } else {
+        TcpStream::connect(addr).await
+    }
+}
+async fn bound_probe(addr: SocketAddr, secs: u64, bind: Option<IpAddr>) -> Value {
     let start = Instant::now();
-    let (state, error) = match timeout(sec(secs), TcpStream::connect(addr)).await {
+    let (state, error) = match timeout(sec(secs), dial(addr, bind)).await {
         Ok(Ok(_)) => ("OPEN", None),
         Err(_) => ("FILTERED", Some("timeout".into())),
         Ok(Err(e)) => (
@@ -62,25 +79,61 @@ async fn exchange(mut s: impl AsyncRead + AsyncWrite + Unpin) -> Result<(), Stri
     c[0] = 3;
     rand::thread_rng().fill_bytes(&mut c[9..]);
     s.write_all(&c).await.map_err(|_| "C1")?;
+    s.flush().await.map_err(|_| "flush C1")?;
     let version = s.read_u8().await.map_err(|_| "S0")?;
     if version != 3 {
         return Err(format!("S0={version}"));
     }
     let mut block = [0; 1536];
     s.read_exact(&mut block).await.map_err(|_| "short S1")?;
+    // Some servers wait for C2 before sending S2. The second timestamp
+    // may differ, but a simple v3 handshake must echo the random bytes.
+    s.write_all(&block).await.map_err(|_| "C2")?;
+    s.flush().await.map_err(|_| "flush")?;
     let mut echo = [0; 1536];
     s.read_exact(&mut echo).await.map_err(|_| "short S2")?;
-    s.write_all(&block).await.map_err(|_| "C2")?;
-    s.flush().await.map_err(|_| "flush".into())
+    if echo[8..] != c[9..] {
+        return Err("S2 random mismatch".to_owned());
+    }
+    Ok(())
 }
-async fn handshake(ip: SocketAddr, host: &str, secure: bool, limit: u64) -> (Option<Code>, Value) {
+pub(super) trait Transport: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Transport for T {}
+pub(super) async fn publish_socket(
+    addr: SocketAddr,
+    t: &Target,
+    o: &Options,
+) -> Result<Box<dyn Transport>, Code> {
+    let tcp = timeout(sec(o.tcp_timeout), dial(addr, o.bind_ip))
+        .await
+        .map_err(|_| "RTMP_CONNECT_FAILED")?
+        .map_err(|_| "RTMP_CONNECT_FAILED")?;
+    timeout(sec(o.handshake_timeout), async {
+        let mut io: Box<dyn Transport> = if t.secure {
+            Box::new(tls(tcp, &t.host).await?)
+        } else {
+            Box::new(tcp)
+        };
+        exchange(&mut io)
+            .await
+            .map_err(|_| "RTMP_HANDSHAKE_FAILED")?;
+        Ok(io)
+    })
+    .await
+    .map_err(|_| "RTMP_HANDSHAKE_FAILED")?
+}
+async fn handshake(
+    ip: SocketAddr,
+    host: &str,
+    secure: bool,
+    limit: u64,
+    bind: Option<IpAddr>,
+) -> (Option<Code>, Value) {
     let start = Instant::now();
     let mut tls_established = false;
     let mut phase = "RTMP_HANDSHAKE_FAILED";
     let res = timeout(sec(limit), async {
-        let raw = TcpStream::connect(ip)
-            .await
-            .map_err(|_| "reconnect".to_string())?;
+        let raw = dial(ip, bind).await.map_err(|_| "reconnect".to_string())?;
         if secure {
             phase = "TLS_HANDSHAKE_FAILED";
             let s = tls(raw, host).await.map_err(|code| {
@@ -99,11 +152,17 @@ async fn handshake(ip: SocketAddr, host: &str, secure: bool, limit: u64) -> (Opt
     let code = res.is_err().then_some(phase);
     (
         code,
-        json!({"stage":"C","type":"handshake","target":ip,"tls":secure,"tls_established":tls_established,"code":code,"detail":res.err().unwrap_or("RTMP v3 · C2".into()),"ms":start.elapsed().as_millis()}),
+        json!({"stage":"C","type":"handshake","target":ip,"tls":secure,"tls_established":tls_established,"code":code,"detail":res.err().unwrap_or("RTMP v3 · C2 已发送，S2 回显已验证".into()),"ms":start.elapsed().as_millis()}),
     )
 }
-async fn control(addr: SocketAddr, host: &str, secure: bool, compare: bool) -> Value {
-    let mut e = tcp(addr, 3).await;
+async fn control(
+    addr: SocketAddr,
+    host: &str,
+    secure: bool,
+    compare: bool,
+    bind: Option<IpAddr>,
+) -> Value {
+    let mut e = bound_probe(addr, 3, bind).await;
     e["type"] = json!(if secure {
         "control_443"
     } else {
@@ -112,7 +171,7 @@ async fn control(addr: SocketAddr, host: &str, secure: bool, compare: bool) -> V
     if compare {
         e["protocol"] = json!(if secure { "rtmps" } else { "rtmp" });
         if e["state"] == "OPEN" {
-            let (code, detail) = handshake(addr, host, secure, 4).await;
+            let (code, detail) = handshake(addr, host, secure, 4, bind).await;
             e["handshake"] = json!(code.is_none());
             e["code"] = json!(code);
             e["handshake_ms"] = detail["ms"].clone();
@@ -123,7 +182,7 @@ async fn control(addr: SocketAddr, host: &str, secure: bool, compare: bool) -> V
     } else if e["state"] == "OPEN" {
         e["tls"] = json!(matches!(
             timeout(sec(2), async {
-                let raw = TcpStream::connect(addr).await.map_err(|_| "TCP")?;
+                let raw = dial(addr, bind).await.map_err(|_| "TCP")?;
                 tls(raw, host).await
             })
             .await,
@@ -149,12 +208,15 @@ pub(super) async fn supplement(plan: RoutePlan, o: &Options) -> Vec<Value> {
         }
         let secure = !plan.secure;
         let port = if secure { 443 } else { 1935 };
-        join_all(
-            plan.ips
-                .iter()
-                .filter(|ip| ip.port() != port)
-                .map(|addr| control(SocketAddr::new(addr.ip(), port), &plan.host, secure, true)),
-        )
+        join_all(plan.ips.iter().filter(|ip| ip.port() != port).map(|addr| {
+            control(
+                SocketAddr::new(addr.ip(), port),
+                &plan.host,
+                secure,
+                true,
+                o.bind_ip,
+            )
+        }))
         .await
     };
     let (mut evidence, routes) = tokio::join!(compare, route::batch(&plan.ips, o));
@@ -162,7 +224,12 @@ pub(super) async fn supplement(plan: RoutePlan, o: &Options) -> Vec<Value> {
     evidence
 }
 
-pub async fn run(r: &mut Report, t: &Target, o: &Options, routes: RouteSender) -> Result<(), Code> {
+pub async fn run(
+    r: &mut Report,
+    t: &Target,
+    o: &Options,
+    routes: RouteSender,
+) -> Result<SocketAddr, Code> {
     let start = Instant::now();
     let mut ips = vec![];
     for a in resolver::resolve(t, o).await? {
@@ -178,9 +245,17 @@ pub async fn run(r: &mut Report, t: &Target, o: &Options, routes: RouteSender) -
             return Err("TARGET_DENIED");
         }
     }
+    ips.retain(|x| o.accepts(x.ip()));
+    if ips.is_empty() {
+        return Err("PUBLISH_CONFIG_INVALID");
+    }
     r.ev(json!({"stage":"B","type":"dns","resolver":if t.host.parse::<IpAddr>().is_ok(){"literal"}else if o.resolver.as_ref().is_some_and(|s|s.starts_with("https://")){"DoH"}else if o.resolver.is_some(){"UDP"}else{"system"},"addresses":ips,"truncated":ips.len()>o.max_ips,"ms":start.elapsed().as_millis()}));
     ips.truncate(o.max_ips);
-    let results = join_all(ips.iter().map(|a| tcp(*a, o.tcp_timeout))).await;
+    let results = join_all(
+        ips.iter()
+            .map(|a| bound_probe(*a, o.tcp_timeout, o.bind_ip)),
+    )
+    .await;
     if o.pin.is_none() && matches!(o.trace.as_str(), "all" | "tcp" | "icmp" | "udp") {
         let _ = routes.send(RoutePlan {
             ips: ips.clone(),
@@ -216,6 +291,7 @@ pub async fn run(r: &mut Report, t: &Target, o: &Options, routes: RouteSender) -
                     &t.host,
                     true,
                     o.pin.is_none() && o.trace == "all",
+                    o.bind_ip,
                 )
             }))
             .await;
@@ -237,15 +313,15 @@ pub async fn run(r: &mut Report, t: &Target, o: &Options, routes: RouteSender) -
     );
     let hs = join_all(
         open.iter()
-            .map(|a| handshake(*a, &t.host, t.secure, o.handshake_timeout)),
+            .map(|a| handshake(*a, &t.host, t.secure, o.handshake_timeout, o.bind_ip)),
     )
     .await;
     for (_, e) in &hs {
         r.ev(e.clone())
     }
-    if hs.iter().all(|x| x.0.is_some()) {
+    let Some(index) = hs.iter().position(|x| x.0.is_none()) else {
         return Err(hs[0].0.unwrap());
-    }
+    };
     if hs.iter().any(|x| x.0.is_some()) {
         r.warn("PARTIAL_REACHABILITY")
     }
@@ -257,7 +333,7 @@ pub async fn run(r: &mut Report, t: &Target, o: &Options, routes: RouteSender) -
             "RTMP v3 握手完成"
         },
     );
-    Ok(())
+    Ok(open[index])
 }
 
 pub fn refine(base: Code, p: &Value, filtered: bool) -> Code {
@@ -291,7 +367,7 @@ async fn listener(port: u16) -> Option<&'static str> {
             let (ip, p) = fields.get(1)?.split_once(':')?;
             if fields.get(3) == Some(&"0A") && u16::from_str_radix(p, 16).ok()? == port {
                 let mut bytes = Vec::new();
-                for chunk in ip.as_bytes().chunks_exact(8) {
+                for chunk in ip.as_bytes().as_chunks::<8>().0 {
                     bytes.extend(
                         u32::from_str_radix(std::str::from_utf8(chunk).ok()?, 16)
                             .ok()?

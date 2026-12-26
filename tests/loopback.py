@@ -43,29 +43,62 @@ def verify_publish(data, endpoint, full):
         value = value.encode()
         return b"\x02" + len(value).to_bytes(2, "big") + value
     commands = data[3073:]  # C0, C1, C2
-    # The first AMF command uses type-0 headers. Reassemble the initial
-    # 128-byte RTMP chunks before checking fields that straddle a boundary.
-    assert commands[0] == 3 and commands[7] == 20
-    remaining = int.from_bytes(commands[4:7], "big")
-    offset = 12
-    connect = bytearray()
-    while remaining:
-        size = min(128, remaining)
-        connect.extend(commands[offset:offset+size])
+    # The native publisher, like OBS, announces a 4 KiB chunk size first.
+    assert commands[0] == 2 and commands[4:8] == b"\x00\x00\x04\x01"
+    assert int.from_bytes(commands[12:16], "big") == 4096
+    offset = 16
+    invokes = []
+    while offset + 12 <= len(commands):
+        header = commands[offset:offset+12]
+        assert header[0] >> 6 == 0  # fmt 0; these short commands fit one chunk
+        size = int.from_bytes(header[4:7], "big")
+        assert 0 < size <= 4096
+        offset += 12
+        if header[7] == 20:
+            payload = commands[offset:offset+size]
+            invokes.append(payload)
+            if payload.startswith(string("publish")):
+                break
         offset += size
-        remaining -= size
-        if remaining:
-            assert commands[offset] == 0xc3
-            offset += 1
+    names = ["connect", "releaseStream", "FCPublish", "createStream", "publish"]
+    assert len(invokes) == len(names)
+    for message, name in zip(invokes, names):
+        assert message.startswith(string(name)), name
+    connect = invokes[0]
     assert b"app" + string("live" if full else "live?token=ABC") in connect
     assert b"tcUrl" + string(endpoint) in connect
-    publish = commands.split(string("publish"), 1)[1]
-    assert string("room?sign=ABC" if full else "nested/room?sign=A+B+C") + string("live") in publish[:100]
+    assert b"swfUrl" + string(endpoint) in connect
+    assert b"flashVer" + string("FMLE/3.0 (compatible; FMSc/1.0)") in connect
+    key = string("room?sign=ABC" if full else "nested/room?sign=A+B+C")
+    assert key in invokes[1] and key in invokes[2]
+    assert invokes[-1].endswith(key + string("live"))
+    assert string("@setDataFrame") + string("onMetaData") in commands[offset+size:]
+
+
+def verify_media(ffprobe, path, stability):
+    info = json.loads(subprocess.check_output([
+        ffprobe, "-v", "error", "-count_frames", "-show_streams", "-show_packets",
+        "-of", "json", str(path)]))
+    video = next(s for s in info["streams"] if s["codec_type"] == "video")
+    audio = next(s for s in info["streams"] if s["codec_type"] == "audio")
+    assert (video["codec_name"], audio["codec_name"]) == ("h264", "aac")
+    expected = (1280, 720, 150) if stability else (640, 360, 75)
+    assert (video["width"], video["height"], int(video["nb_read_frames"])) == expected, video
+    assert int(audio["nb_read_frames"]) > 0
+    assert (int(audio["sample_rate"]), audio["channels"]) == ((48000, 2) if stability else (44100, 1))
+    if stability:
+        # Measure the received H.264 payload rather than trusting encoder metadata.
+        packets = [p for p in info["packets"] if p["stream_index"] == video["index"]]
+        kbps = sum(int(p["size"]) for p in packets) * 8 / 5000
+        assert 2550 <= kbps <= 3450, kbps
+        keyframes = [i for i, p in enumerate(packets) if "K" in p["flags"]]
+        assert keyframes == [0, 60, 120], keyframes
 
 
 with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
     embedded = "--embedded" in sys.argv
     full = "--worker" in sys.argv
+    stability = "--stability" in sys.argv
     program = Path("target", "release" if embedded else "debug",
                    "rtmp-check.exe" if os.name == "nt" else "rtmp-check").resolve()
     env = os.environ.copy()
@@ -100,8 +133,14 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
         port.bind(("127.0.0.1", 0))
         receiver_address = port.getsockname()
     url = f"rtmp://127.0.0.1:{receiver_address[1]}/live/room"
-    command = [str(program), "check", endpoint, "--stream-key", "nested/room?sign=A%2BB+C", "--yes",
-               "--allow-push-original", "--input", str(clip), "--json", "-"]
+    command = [str(program), "check", endpoint, "--yes", "--input", str(clip),
+               "--max-log-bytes", "64", "--json", "-"]
+    if stability:
+        command += ["--stream-key", "nested/original?sign=A%2BB+C", "--test-stream", "room",
+                    "--stability", "--width", "1280", "--height", "720", "--fps", "30",
+                    "--bitrate-kbps", "3000", "--push-duration", "5"]
+    else:
+        command += ["--stream-key", "nested/room?sign=A%2BB+C", "--allow-push-original"]
     if full:
         command = [str(program), "--diagnostic-worker"]
         endpoint = endpoint.split("?")[0]
@@ -122,16 +161,26 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
                 try:
                     import time
                     time.sleep(0.5)
-                    conn.sendall(bytes([3]) + bytes(1536) + c[1:])
-                    read_exact(conn, 1536)
+                    # This server waits for C2 before it sends S2.
+                    s1 = bytes(8) + os.urandom(1528)
+                    conn.sendall(bytes([3]) + s1)
+                    c2 = read_exact(conn, 1536)
+                    assert c2[8:] == s1[8:]
+                    conn.sendall(c[1:])
                     capture = relay_publish(listener, receiver_address)
                     report = json.loads(cli.communicate(timeout=25)[0])
-                    assert report["stream_name"] == ("room" if full else "***")
-                    assert all(s not in str(report) for s in ["nested/room", "token=ABC", "sign=A"])
+                    assert report["stream_name"] == "***"
+                    assert all(s not in str(report) for s in ["room", "nested/", "token=ABC", "sign=A"])
                     assert report["checks"][3]["status"] == "PASS", report
                     detail = next(e for e in report["evidence"] if e["type"]=="ffmpeg")
-                    assert detail["complete"] and detail["frames"] == 75 and detail["source"] == "test-card", detail
-                    assert 2900 <= detail["elapsed_ms"] <= 3100
+                    assert detail["complete"] and detail["frames"] == (150 if stability else 75), detail
+                    assert detail["source"] == ("testsrc2" if stability else "test-card")
+                    assert abs(detail["elapsed_ms"] - (5000 if stability else 3000)) <= 100
+                    transport = next(e for e in report["evidence"] if e["type"] == "publish")
+                    assert transport["bitrate_kbps"] > 0, transport
+                    assert transport["complete"] and transport["frames"] == detail["frames"], transport
+                    if stability:
+                        assert detail["bitrate_kbps"] == 3000 and detail["fps"] == 30, detail
                     assert [e["protocol"] for e in report["evidence"] if e["type"]=="route"] == ["icmp","tcp","udp"]
                     verify_publish(capture, endpoint, full)
                     assert report["overall"] == "PASS_WITH_WARNINGS", report
@@ -139,17 +188,16 @@ with tempfile.TemporaryDirectory() as tmp, socket.socket() as listener:
                     assert cli.returncode == 0
                     receiver.wait(5)
                     assert (Path(tmp)/"out.flv").stat().st_size > 1024
-                    info = json.loads(subprocess.check_output([ffprobe, "-v", "error", "-count_frames", "-show_streams", "-of", "json", str(Path(tmp)/"out.flv")]))
-                    video = next(s for s in info["streams"] if s["codec_type"] == "video")
-                    assert (video["width"],video["height"],int(video["nb_read_frames"])) == (640,360,75), video
-                    assert {"h264","aac"} <= {s["codec_name"] for s in info["streams"]}
+                    verify_media(ffprobe, Path(tmp) / "out.flv", stability)
                     subprocess.run([ffmpeg, "-v", "error", "-xerror", "-i", str(Path(tmp)/"out.flv"), "-f", "null", "-"], check=True)
                     if embedded:
                         assert not list(scratch.glob("rtmp-check-*")), "temporary tools left behind"
-                    print("Loopback publish and media check passed")
+                    case = "720p CBR" if stability else "worker" if full else "split URL"
+                    print(f"Loopback publish and media check passed ({case})")
                 finally:
                     receiver.kill()
 
-# Also cover the real desktop worker boundary and a full signed URL.
-if not full:
+# Also cover the desktop worker and an independent stream at a realistic bitrate.
+if not full and not stability:
     subprocess.run([sys.executable, __file__, *sys.argv[1:], "--worker"], check=True)
+    subprocess.run([sys.executable, __file__, *sys.argv[1:], "--stability"], check=True)

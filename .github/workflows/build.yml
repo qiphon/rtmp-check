@@ -20,6 +20,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg traceroute
       - run: cargo build --locked --bin rtmp-check && python3 tests/loopback.py
       - run: python3 tests/certificate.py
+      - run: python3 tests/publish.py
       - name: Check local fallback and NextTrace MTR on loopback
         env:
           GH_TOKEN: ${{ github.token }}
@@ -37,7 +38,7 @@ jobs:
           sudo setcap cap_net_raw+ep "$RUNNER_TEMP/$asset"
           "$RUNNER_TEMP/$asset" --mtr --raw -q 1 --max-hops 3 --timeout 900 --no-color --no-rdns -d disable-geoip 127.0.0.1
           NEXTTRACE_TEST="$RUNNER_TEMP/$asset" python3 tests/route.py
-      - run: node --check ui/app.js && node --check ui/updates.js
+      - run: node --check ui/app.js && node --check ui/batch.js && node --check ui/updates.js
       - run: python3 -m pip install playwright && python3 tests/ui.py
   media:
     name: Build FFmpeg (${{ matrix.target }})

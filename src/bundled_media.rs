@@ -2,13 +2,13 @@
 // in its own private directory, and keep it alive through process exit.
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     fs,
     io::{self, Read, Write},
     path::PathBuf,
 };
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use tempfile::TempDir;
 
 pub(super) struct Tool {
@@ -54,7 +54,9 @@ fn extract(name: &str, data: &[u8], digest: &str) -> io::Result<Tool> {
     #[cfg(unix)]
     builder.permissions(fs::Permissions::from_mode(0o700));
     let dir = builder.tempdir()?;
-    let path = dir.path().join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let path = dir
+        .path()
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     let mut file = fs::File::create_new(&path)?;
     let mut reader = GzDecoder::new(data);
     let mut hash = Sha256::new();
@@ -92,7 +94,10 @@ mod tests {
             let path = first.path.clone();
             assert!(path.is_file());
             #[cfg(unix)]
-            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o700);
+            assert_eq!(
+                fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
             drop(first);
             assert!(!path.exists());
             assert!(second.path.is_file());

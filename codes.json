@@ -334,7 +334,7 @@
   "INPUT_INVALID": {
     "code": "INPUT_INVALID",
     "order": 21,
-    "stage": "D",
+    "stage": "E",
     "severity": "fatal",
     "advice": "检查本地文件权限与ffprobe",
     "confirmed": false,
@@ -582,6 +582,102 @@
       "public_probe"
     ],
     "client_fallback": "MEDIA_CODEC_INVALID",
+    "added_in": "1.1"
+  },
+  "PUBLISH_CONFIG_INVALID": {
+    "code": "PUBLISH_CONFIG_INVALID",
+    "order": 37,
+    "stage": "A",
+    "severity": "fatal",
+    "advice": "核对绑定地址、IP 协议、认证和稳定性测试参数，稳定性测试仅允许独立流",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "PUBLISH_CONFIG_INVALID",
+    "added_in": "1.1"
+  },
+  "PUBLISH_BAD_NAME": {
+    "code": "PUBLISH_BAD_NAME",
+    "order": 38,
+    "stage": "D",
+    "severity": "fatal",
+    "advice": "服务器明确拒绝该流名，请核对应用、推流码、发布权限和占用情况",
+    "confirmed": true,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "PUBLISH_BAD_NAME",
+    "added_in": "1.1"
+  },
+  "PUBLISH_INTERRUPTED": {
+    "code": "PUBLISH_INTERRUPTED",
+    "order": 39,
+    "stage": "D",
+    "severity": "fatal",
+    "advice": "发布连接中断，检查上行带宽、服务端断开原因和网络状态",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "PUBLISH_INTERRUPTED",
+    "added_in": "1.1"
+  },
+  "SERVER_INACTIVE": {
+    "code": "SERVER_INACTIVE",
+    "order": 40,
+    "stage": "F",
+    "severity": "warning",
+    "advice": "发送期间未观察到在线状态，请核对收流与接口延迟",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "SERVER_INACTIVE",
+    "added_in": "1.1"
+  },
+  "PUBLISH_UNSTABLE": {
+    "code": "PUBLISH_UNSTABLE",
+    "order": 41,
+    "stage": "D",
+    "severity": "warning",
+    "advice": "检测到重连、丢帧或写入阻塞，请检查上行稳定性",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "PUBLISH_UNSTABLE",
+    "added_in": "1.1"
+  },
+  "BITRATE_LOW": {
+    "code": "BITRATE_LOW",
+    "order": 42,
+    "stage": "D",
+    "severity": "warning",
+    "advice": "发送速率不足目标的 80%，请核对上行带宽与编码速度",
+    "confirmed": false,
+    "roles": [
+      "client",
+      "server_agent",
+      "subnet_probe",
+      "public_probe"
+    ],
+    "client_fallback": "BITRATE_LOW",
     "added_in": "1.1"
   }
 }
